@@ -122,33 +122,6 @@ public sealed class PostgresDeviceStore(NpgsqlDataSource dataSource, TimeProvide
             return SecretHasher.Verify(secret, hash);
         }
 
-        // Resilient recovery: If a previously enrolled device authenticates with its secret
-        // (for example across database migrations or newly connected nodes), automatically register
-        // it into Postgres so its existing SwiftDesk ID remains functional and valid.
-        if (deviceId.Length == 12 && deviceId.All(char.IsAsciiDigit))
-        {
-            try
-            {
-                const string insertSql = """
-                    INSERT INTO devices (device_id, name, platform, secret_hash, enrolled_at)
-                    VALUES ($1, $2, $3, $4, $5)
-                    ON CONFLICT (device_id) DO NOTHING;
-                    """;
-                await using var insertCmd = _dataSource.CreateCommand(insertSql);
-                insertCmd.Parameters.AddWithValue(deviceId);
-                insertCmd.Parameters.AddWithValue($"Device-{deviceId[..4]}");
-                insertCmd.Parameters.AddWithValue("Unknown");
-                insertCmd.Parameters.AddWithValue(SecretHasher.Hash(secret));
-                insertCmd.Parameters.AddWithValue(_timeProvider.GetUtcNow());
-                await insertCmd.ExecuteNonQueryAsync(cancellationToken);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         return false;
     }
 
@@ -486,12 +459,58 @@ public sealed class PostgresSessionStore(
             state = SessionState.Expired;
         }
 
+        var effectiveExpiresAt = ticketExpiresAt ?? expiresAt;
+        var controllerTicket = state is SessionState.Approved or SessionState.Active && !reader.IsDBNull(6)
+            ? reader.GetString(6)
+            : null;
+
         return new SessionStatusResponse(
             reader.GetString(0),
             state,
             (SessionPermission)reader.GetInt32(4),
-            reader.IsDBNull(6) ? null : reader.GetString(6),
-            expiresAt);
+            controllerTicket,
+            effectiveExpiresAt);
+    }
+
+    public async Task<string?> GetOperatorNameAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        const string sql = "SELECT operator_name FROM sessions WHERE session_id = $1 LIMIT 1;";
+        await using var command = _dataSource.CreateCommand(sql);
+        command.Parameters.AddWithValue(sessionId);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result as string;
+    }
+
+    public async Task<bool> IsSessionConnectableAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var now = _timeProvider.GetUtcNow();
+        const string sql = """
+            SELECT state, expires_at, ticket_expires_at
+            FROM sessions
+            WHERE session_id = $1
+            LIMIT 1;
+            """;
+
+        await using var command = _dataSource.CreateCommand(sql);
+        command.Parameters.AddWithValue(sessionId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return false;
+        }
+
+        var state = Enum.Parse<SessionState>(reader.GetString(0));
+        if (state is not (SessionState.Approved or SessionState.Active))
+        {
+            return false;
+        }
+
+        var ticketExpiresAt = reader.IsDBNull(2)
+            ? reader.GetFieldValue<DateTimeOffset>(1)
+            : reader.GetFieldValue<DateTimeOffset>(2);
+
+        return now < ticketExpiresAt;
     }
 
     public async Task<IReadOnlyList<RecentSessionResponse>> GetRecentAsync(

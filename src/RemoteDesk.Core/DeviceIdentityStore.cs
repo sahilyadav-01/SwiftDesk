@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -90,9 +92,24 @@ public static class DeviceIdentityStore
 
     private static void RestrictToCurrentUser(string path)
     {
-        if (!OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            using var currentIdentity = WindowsIdentity.GetCurrent();
+            if (currentIdentity.User is { } userSid)
+            {
+                var fileInfo = new FileInfo(path);
+                var security = new FileSecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.AddAccessRule(new FileSystemAccessRule(
+                    userSid,
+                    FileSystemRights.FullControl,
+                    AccessControlType.Allow));
+                fileInfo.SetAccessControl(security);
+            }
+
+            return;
         }
+
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 }

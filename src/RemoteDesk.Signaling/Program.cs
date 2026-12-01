@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using RemoteDesk.Core;
@@ -70,10 +72,29 @@ builder.Services.AddSingleton<IOperatorAuthService>(serviceProvider =>
         SymmetricKey = options.OidcSymmetricKey,
         RsaPublicKeyPems = options.OidcRsaPublicKeyPems,
         AllowedRoles = options.AllowedOperatorRoles,
-        AllowLegacyKeyInDevelopment = options.AllowLegacyOperatorKey,
+        AllowLegacyKeyInDevelopment = options.AllowLegacyOperatorKey
+            && (builder.Environment.IsDevelopment() || string.IsNullOrWhiteSpace(options.OidcIssuer)),
         LegacyOperatorKey = options.OperatorKey,
     };
     return new OperatorAuthService(oidcOptions, timeProvider);
+});
+
+builder.Services.AddRateLimiter(rateLimiterOptions =>
+{
+    rateLimiterOptions.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    rateLimiterOptions.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: remoteIp,
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 180,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+            });
+    });
 });
 
 var postgresConn = builder.Configuration.GetConnectionString("Postgres")
@@ -120,12 +141,17 @@ if (!string.IsNullOrWhiteSpace(postgresConn))
 }
 
 if (!app.Environment.IsDevelopment()
-    && (serverOptions.BootstrapToken.StartsWith("local-", StringComparison.Ordinal)
+    && (string.IsNullOrWhiteSpace(serverOptions.BootstrapToken)
+        || string.IsNullOrWhiteSpace(serverOptions.SigningKey)
+        || (serverOptions.AllowLegacyOperatorKey && string.IsNullOrWhiteSpace(serverOptions.OidcIssuer) && string.IsNullOrWhiteSpace(serverOptions.OperatorKey))
+        || serverOptions.BootstrapToken.StartsWith("local-", StringComparison.Ordinal)
         || serverOptions.OperatorKey.StartsWith("local-", StringComparison.Ordinal)
         || serverOptions.SigningKey.StartsWith("local-", StringComparison.Ordinal)))
 {
-    throw new InvalidOperationException("Development credentials cannot be used outside Development.");
+    throw new InvalidOperationException("Production credentials must be configured via environment variables and cannot use development defaults.");
 }
+
+app.UseRateLimiter();
 
 app.UseWebSockets(new WebSocketOptions
 {
@@ -325,6 +351,16 @@ app.MapGet("/api/sessions/{sessionId}", async (
 
     try
     {
+        var owner = await sessions.GetOperatorNameAsync(sessionId, context.RequestAborted);
+        var caller = !string.IsNullOrWhiteSpace(auth.Identity.DisplayName) ? auth.Identity.DisplayName : auth.Identity.Subject;
+        var isAdmin = auth.Identity.Roles.Contains("Administrator", StringComparer.OrdinalIgnoreCase);
+        if (owner is not null && !isAdmin && !string.Equals(owner, caller, StringComparison.Ordinal))
+        {
+            return Results.Json(
+                new ErrorResponse("forbidden", "You do not have permission to access this session."),
+                statusCode: StatusCodes.Status403Forbidden);
+        }
+
         var status = await sessions.GetStatusAsync(sessionId, context.RequestAborted);
         return Results.Ok(status);
     }
@@ -353,6 +389,13 @@ app.MapGet("/api/audit", async (
         return Results.Json(new ErrorResponse(auth.FailureReason ?? "unauthorized", auth.Description ?? "Operator authentication failed."), statusCode: statusCode);
     }
 
+    if (!auth.Identity.Roles.Contains("Administrator", StringComparer.OrdinalIgnoreCase))
+    {
+        return Results.Json(
+            new ErrorResponse("insufficient_role", "Administrator role is required to query audit logs."),
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
     var events = await audit.GetEventsAsync(deviceId, sessionId, limit, context.RequestAborted);
     return Results.Ok(events);
 });
@@ -377,7 +420,8 @@ app.Map("/ws/sessions/{sessionId}", async (
         : string.Empty;
 
     var validation = tokenService.Validate(ticket, null, sessionId);
-    if (!validation.IsValid || validation.Claims is null)
+    if (!validation.IsValid || validation.Claims is null
+        || !await sessions.IsSessionConnectableAsync(sessionId, context.RequestAborted))
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         return;

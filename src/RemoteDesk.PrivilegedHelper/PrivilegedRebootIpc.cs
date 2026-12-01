@@ -9,11 +9,13 @@ namespace RemoteDesk.PrivilegedHelper;
 
 public sealed class PrivilegedRebootIpcServer(
     string pipeName,
-    PrivilegedRebootEngine engine)
+    PrivilegedRebootEngine engine) : IDisposable
 {
+    private const int MaxConcurrentConnections = 8;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _pipeName = pipeName;
     private readonly PrivilegedRebootEngine _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+    private readonly SemaphoreSlim _connectionSlots = new(MaxConcurrentConnections, MaxConcurrentConnections);
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
@@ -25,7 +27,7 @@ public sealed class PrivilegedRebootIpcServer(
                 server = new NamedPipeServerStream(
                     _pipeName,
                     PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
+                    MaxConcurrentConnections,
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous);
             }
@@ -37,6 +39,12 @@ public sealed class PrivilegedRebootIpcServer(
             try
             {
                 await server.WaitForConnectionAsync(cancellationToken);
+                if (!await _connectionSlots.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken))
+                {
+                    server.Dispose();
+                    continue;
+                }
+
                 _ = HandleConnectionAsync(server, cancellationToken);
             }
             catch (OperationCanceledException)
@@ -54,23 +62,34 @@ public sealed class PrivilegedRebootIpcServer(
     private async Task HandleConnectionAsync(NamedPipeServerStream stream, CancellationToken cancellationToken)
     {
         using (stream)
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                var requestBytes = await IpcFraming.ReadMessageAsync(stream, cancellationToken);
+                var requestBytes = await IpcFraming.ReadMessageAsync(stream, timeoutCts.Token);
                 var request = JsonSerializer.Deserialize<PrivilegedRebootRequest>(requestBytes, JsonOptions);
                 var response = request is null
                     ? PrivilegedRebootResponse.Failed("invalid_json", "Failed to deserialize reboot request.")
                     : _engine.ProcessRequest(request);
 
                 var responseBytes = JsonSerializer.SerializeToUtf8Bytes(response, JsonOptions);
-                await IpcFraming.WriteMessageAsync(stream, responseBytes, cancellationToken);
+                await IpcFraming.WriteMessageAsync(stream, responseBytes, timeoutCts.Token);
             }
             catch
             {
-                // Silently handle client disconnects to preserve daemon stability
+                // Silently handle client disconnects or timeouts to preserve daemon stability
+            }
+            finally
+            {
+                _connectionSlots.Release();
             }
         }
+    }
+
+    public void Dispose()
+    {
+        _connectionSlots.Dispose();
     }
 }
 

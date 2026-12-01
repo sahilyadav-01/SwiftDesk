@@ -147,6 +147,33 @@ public sealed class SessionRegistry(
         }
     }
 
+    public Task<string?> GetOperatorNameAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session))
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        lock (session.SyncRoot)
+        {
+            return Task.FromResult<string?>(session.Snapshot.OperatorName);
+        }
+    }
+
+    public Task<bool> IsSessionConnectableAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session))
+        {
+            return Task.FromResult(false);
+        }
+
+        lock (session.SyncRoot)
+        {
+            RefreshExpiry(session);
+            return Task.FromResult(session.Snapshot.State is SessionState.Approved or SessionState.Active);
+        }
+    }
+
     public TokenValidationResult ValidateTicket(string sessionId, string ticket)
     {
         var result = _tokenService.Validate(ticket, expectedSessionId: sessionId);

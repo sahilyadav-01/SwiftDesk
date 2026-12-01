@@ -21,8 +21,7 @@ internal static class UserConsentPrompt
             return false;
         }
 
-        var envAuto = Environment.GetEnvironmentVariable("REMOTEDESK_AUTO_APPROVE")
-            ?? Environment.GetEnvironmentVariable("REMOTEDESK_AUTO_APPROVE", EnvironmentVariableTarget.User);
+        var envAuto = Environment.GetEnvironmentVariable("REMOTEDESK_AUTO_APPROVE");
         if (string.Equals(envAuto, "1", StringComparison.OrdinalIgnoreCase)
             || string.Equals(envAuto, "true", StringComparison.OrdinalIgnoreCase))
         {
