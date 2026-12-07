@@ -41,18 +41,6 @@
                        Action="set"
                        Part="all"
                        System="yes" />
-          <Environment Id="SwiftDeskBootstrapEnvironment"
-                       Name="REMOTEDESK_BOOTSTRAP_TOKEN"
-                       Value="$(var.BootstrapToken)"
-                       Action="set"
-                       Part="all"
-                       System="yes" />
-          <Environment Id="SwiftDeskOperatorEnvironment"
-                       Name="REMOTEDESK_OPERATOR_KEY"
-                       Value="$(var.OperatorKey)"
-                       Action="set"
-                       Part="all"
-                       System="yes" />
           <RegistryValue Root="HKLM"
                          Key="Software\SwiftDesk"
                          Name="runtimeConfiguration"
@@ -78,7 +66,12 @@
             <Permission User="NT AUTHORITY\SYSTEM" GenericAll="yes" />
             <Permission User="Administrators" GenericAll="yes" />
           </CreateFolder>
-          <File Id="RebootKeyFile" Source="!(bindpath.PublishDir)\reboot.key.sample" Name="reboot.key" KeyPath="yes" />
+          <RegistryValue Root="HKLM"
+                         Key="Software\SwiftDesk"
+                         Name="machineSecretDirectory"
+                         Type="integer"
+                         Value="1"
+                         KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>

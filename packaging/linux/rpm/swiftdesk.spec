@@ -19,9 +19,8 @@ mkdir -p %{buildroot}/opt/swiftdesk
 mkdir -p %{buildroot}/etc/swiftdesk
 mkdir -p %{buildroot}%{_unitdir}
 
-install -m 755 publish/RemoteDesk.Client %{buildroot}/opt/swiftdesk/
-install -m 755 publish/RemoteDesk.Agent %{buildroot}/opt/swiftdesk/
-install -m 755 publish/RemoteDesk.PrivilegedHelper %{buildroot}/opt/swiftdesk/
+cp -a publish/* %{buildroot}/opt/swiftdesk/
+chmod 755 %{buildroot}/opt/swiftdesk/RemoteDesk.Client %{buildroot}/opt/swiftdesk/RemoteDesk.Agent %{buildroot}/opt/swiftdesk/RemoteDesk.PrivilegedHelper
 install -m 644 packaging/linux/systemd/swiftdesk-privileged-reboot.service %{buildroot}%{_unitdir}/
 
 %post
@@ -40,8 +39,6 @@ fi
 %systemd_postun_with_restart swiftdesk-privileged-reboot.service
 
 %files
-/opt/swiftdesk/RemoteDesk.Client
-/opt/swiftdesk/RemoteDesk.Agent
-/opt/swiftdesk/RemoteDesk.PrivilegedHelper
+/opt/swiftdesk/
 %{_unitdir}/swiftdesk-privileged-reboot.service
 %dir %attr(700, root, root) /etc/swiftdesk

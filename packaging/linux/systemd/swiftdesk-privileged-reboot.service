@@ -13,6 +13,7 @@ Group=root
 
 # Hardened security sandbox
 ProtectSystem=strict
+ReadWritePaths=/etc/swiftdesk
 ProtectHome=read-only
 PrivateTmp=yes
 NoNewPrivileges=yes

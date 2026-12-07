@@ -17,10 +17,29 @@ dotnet publish "$REPO_ROOT/src/RemoteDesk.Client/RemoteDesk.Client.csproj" -c Re
 dotnet publish "$REPO_ROOT/src/RemoteDesk.Agent/RemoteDesk.Agent.csproj" -c Release -r osx-arm64 --self-contained false -o "$PUBLISH_DIR/agent"
 dotnet publish "$REPO_ROOT/src/RemoteDesk.PrivilegedHelper/RemoteDesk.PrivilegedHelper.csproj" -c Release -r osx-arm64 --self-contained false -o "$PUBLISH_DIR/helper"
 
-cp "$PUBLISH_DIR/client/RemoteDesk.Client" "$PKG_ROOT/Applications/SwiftDesk.app/Contents/MacOS/SwiftDesk"
-cp "$PUBLISH_DIR/agent/RemoteDesk.Agent" "$PKG_ROOT/Library/Application Support/SwiftDesk/"
-cp "$PUBLISH_DIR/helper/RemoteDesk.PrivilegedHelper" "$PKG_ROOT/Library/Application Support/SwiftDesk/"
+cp -R "$PUBLISH_DIR/client/." "$PKG_ROOT/Applications/SwiftDesk.app/Contents/MacOS/"
+cp -R "$PUBLISH_DIR/agent/." "$PKG_ROOT/Library/Application Support/SwiftDesk/"
+cp -R "$PUBLISH_DIR/helper/." "$PKG_ROOT/Library/Application Support/SwiftDesk/"
 cp "$SCRIPT_DIR/LaunchDaemons/com.swiftdesk.privilegedhelper.plist" "$PKG_ROOT/Library/Application Support/SwiftDesk/"
+
+cat > "$PKG_ROOT/Applications/SwiftDesk.app/Contents/Info.plist" << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>RemoteDesk.Client</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.swiftdesk.client</string>
+  <key>CFBundleName</key>
+  <string>SwiftDesk</string>
+  <key>CFBundleVersion</key>
+  <string>1.2.7</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+</dict>
+</plist>
+EOF
 
 chmod +x "$SCRIPT_DIR/scripts/postinstall"
 
