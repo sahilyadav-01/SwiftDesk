@@ -21,7 +21,7 @@ public static class SessionAuthorization
         var granted = requested & devicePolicy;
 
         // Reboot is intentionally never implied by broad unattended access.
-        if (!devicePolicy.HasFlag(SessionPermission.RebootDevice))
+        if (!attendedApproval)
         {
             granted &= ~SessionPermission.RebootDevice;
         }

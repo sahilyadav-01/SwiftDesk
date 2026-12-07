@@ -70,8 +70,27 @@ public static class DeviceIdentityStore
         try
         {
             var json = JsonSerializer.Serialize(identity);
-            File.WriteAllText(temporaryPath, json, new UTF8Encoding(false));
-            RestrictToCurrentUser(temporaryPath);
+            if (OperatingSystem.IsWindows())
+            {
+                using (File.Create(temporaryPath)) { }
+                RestrictToCurrentUser(temporaryPath);
+                File.WriteAllText(temporaryPath, json, new UTF8Encoding(false));
+            }
+            else
+            {
+                var streamOptions = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                using (var writer = new StreamWriter(temporaryPath, new UTF8Encoding(false), streamOptions))
+                {
+                    writer.Write(json);
+                }
+            }
+
             File.Move(temporaryPath, identityPath, true);
             RestrictToCurrentUser(identityPath);
         }
@@ -86,6 +105,7 @@ public static class DeviceIdentityStore
 
     private static bool IsValid(LocalDeviceIdentity? identity) =>
         identity is not null
+        && !string.IsNullOrEmpty(identity.DeviceId)
         && identity.DeviceId.Length == 12
         && identity.DeviceId.All(char.IsAsciiDigit)
         && !string.IsNullOrWhiteSpace(identity.DeviceSecret);

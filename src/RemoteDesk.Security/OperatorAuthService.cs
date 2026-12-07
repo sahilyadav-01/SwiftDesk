@@ -126,12 +126,11 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
             var payloadRoot = payloadDoc.RootElement;
 
             // Algorithm check
-            if (!headerRoot.TryGetProperty("alg", out var algElement))
+            if (!headerRoot.TryGetProperty("alg", out var algElement) || !TryGetString(algElement, out var alg))
             {
-                return OperatorAuthResult.Failure("invalid_header", "Token header missing alg claim.");
+                return OperatorAuthResult.Failure("invalid_header", "Token header missing or invalid alg claim.");
             }
 
-            var alg = algElement.GetString();
             if (string.IsNullOrWhiteSpace(alg))
             {
                 return OperatorAuthResult.Failure("invalid_header", "Token header alg is empty.");
@@ -174,7 +173,8 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
             if (!string.IsNullOrWhiteSpace(_options.Issuer))
             {
                 if (!payloadRoot.TryGetProperty("iss", out var issElement)
-                    || !string.Equals(issElement.GetString(), _options.Issuer, StringComparison.Ordinal))
+                    || !TryGetString(issElement, out var issuerValue)
+                    || !string.Equals(issuerValue, _options.Issuer, StringComparison.Ordinal))
                 {
                     return OperatorAuthResult.Failure("untrusted_issuer", $"Token issuer does not match '{_options.Issuer}'.");
                 }
@@ -186,15 +186,16 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
                 var audienceMatches = false;
                 if (payloadRoot.TryGetProperty("aud", out var audElement))
                 {
-                    if (audElement.ValueKind == JsonValueKind.String)
+                    if (TryGetString(audElement, out var audValue))
                     {
-                        audienceMatches = string.Equals(audElement.GetString(), _options.Audience, StringComparison.Ordinal);
+                        audienceMatches = string.Equals(audValue, _options.Audience, StringComparison.Ordinal);
                     }
                     else if (audElement.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var item in audElement.EnumerateArray())
                         {
-                            if (string.Equals(item.GetString(), _options.Audience, StringComparison.Ordinal))
+                            if (TryGetString(item, out var itemValue)
+                                && string.Equals(itemValue, _options.Audience, StringComparison.Ordinal))
                             {
                                 audienceMatches = true;
                                 break;
@@ -210,21 +211,31 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
             }
 
             // Extract Subject
-            var subject = payloadRoot.TryGetProperty("sub", out var subProp) ? subProp.GetString() : null;
+            var subject = payloadRoot.TryGetProperty("sub", out var subProp) && TryGetString(subProp, out var subValue)
+                ? subValue
+                : null;
             if (string.IsNullOrWhiteSpace(subject))
             {
                 return OperatorAuthResult.Failure("missing_sub", "Token is missing a subject (sub) claim.");
             }
 
             // Extract Display Name & Email
-            var displayName = payloadRoot.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null;
+            var displayName = payloadRoot.TryGetProperty("name", out var nameProp) && TryGetString(nameProp, out var nameValue)
+                ? nameValue
+                : null;
             if (string.IsNullOrWhiteSpace(displayName))
             {
-                displayName = payloadRoot.TryGetProperty("preferred_username", out var userProp) ? userProp.GetString() : subject;
+                displayName = payloadRoot.TryGetProperty("preferred_username", out var userProp) && TryGetString(userProp, out var userValue)
+                    ? userValue
+                    : subject;
             }
 
-            var email = payloadRoot.TryGetProperty("email", out var emailProp) ? emailProp.GetString() : null;
-            var tokenId = payloadRoot.TryGetProperty("jti", out var jtiProp) ? jtiProp.GetString() : null;
+            var email = payloadRoot.TryGetProperty("email", out var emailProp) && TryGetString(emailProp, out var emailValue)
+                ? emailValue
+                : null;
+            var tokenId = payloadRoot.TryGetProperty("jti", out var jtiProp) && TryGetString(jtiProp, out var jtiValue)
+                ? jtiValue
+                : null;
 
             // Extract Roles
             var roles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -246,7 +257,9 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
             // Extract Authentication Methods References (amr) and Authentication Context Class Reference (acr)
             var amrList = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             ExtractStrings(payloadRoot, "amr", amrList);
-            if (payloadRoot.TryGetProperty("acr", out var acrProp) && acrProp.GetString() is { } acr)
+            if (payloadRoot.TryGetProperty("acr", out var acrProp)
+                && TryGetString(acrProp, out var acr)
+                && !string.IsNullOrWhiteSpace(acr))
             {
                 amrList.Add(acr);
             }
@@ -297,8 +310,15 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
             }
 
             var keyBytes = Encoding.UTF8.GetBytes(_options.SymmetricKey);
+            if (keyBytes.Length < 32)
+            {
+                return false;
+            }
+
             var expectedHash = HMACSHA256.HashData(keyBytes, dataBytes);
-            return CryptographicOperations.FixedTimeEquals(signatureBytes, expectedHash);
+            var canonicalSignature = Base64Url.Encode(expectedHash);
+            return CryptographicOperations.FixedTimeEquals(signatureBytes, expectedHash)
+                && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(signatureBase64), Encoding.ASCII.GetBytes(canonicalSignature));
         }
 
         if (string.Equals(alg, "RS256", StringComparison.OrdinalIgnoreCase))
@@ -331,6 +351,18 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
         return false;
     }
 
+    private static bool TryGetString(JsonElement element, out string? value)
+    {
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            value = element.GetString();
+            return value is not null;
+        }
+
+        value = null;
+        return false;
+    }
+
     private static void ExtractStrings(JsonElement element, string propertyName, HashSet<string> target)
     {
         if (!element.TryGetProperty(propertyName, out var prop))
@@ -338,9 +370,8 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
             return;
         }
 
-        if (prop.ValueKind == JsonValueKind.String)
+        if (TryGetString(prop, out var value))
         {
-            var value = prop.GetString();
             if (!string.IsNullOrWhiteSpace(value))
             {
                 target.Add(value.Trim());
@@ -350,10 +381,9 @@ public sealed class OperatorAuthService(OidcOperatorOptions options, TimeProvide
         {
             foreach (var item in prop.EnumerateArray())
             {
-                var value = item.GetString();
-                if (!string.IsNullOrWhiteSpace(value))
+                if (TryGetString(item, out var itemValue) && !string.IsNullOrWhiteSpace(itemValue))
                 {
-                    target.Add(value.Trim());
+                    target.Add(itemValue.Trim());
                 }
             }
         }

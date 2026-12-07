@@ -53,7 +53,7 @@ public static partial class ProtocolValidation
             throw new ArgumentOutOfRangeException(nameof(offer), $"File exceeds the {maxFileBytes.ToString(CultureInfo.InvariantCulture)} byte limit.");
         }
 
-        if (!Sha256Regex().IsMatch(offer.Sha256))
+        if (string.IsNullOrEmpty(offer.Sha256) || !Sha256Regex().IsMatch(offer.Sha256))
         {
             throw new ArgumentException("SHA-256 must be 64 hexadecimal characters.", nameof(offer));
         }
@@ -81,12 +81,23 @@ public static partial class ProtocolValidation
         RequireText(fileName, 255, nameof(fileName));
 
         if (fileName is "." or ".."
+            || fileName.Contains('/')
+            || fileName.Contains('\\')
             || Path.IsPathRooted(fileName)
             || !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal)
-            || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || IsReservedWindowsDeviceName(fileName))
         {
             throw new ArgumentException("Only a plain file name is allowed.", nameof(fileName));
         }
+    }
+
+    private static bool IsReservedWindowsDeviceName(string fileName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(fileName).TrimEnd('.');
+        return stem.ToUpperInvariant() is "CON" or "PRN" or "AUX" or "NUL"
+            or "COM1" or "COM2" or "COM3" or "COM4" or "COM5" or "COM6" or "COM7" or "COM8" or "COM9"
+            or "LPT1" or "LPT2" or "LPT3" or "LPT4" or "LPT5" or "LPT6" or "LPT7" or "LPT8" or "LPT9";
     }
 
     public static void RequireIdentifier(string value, string parameterName)

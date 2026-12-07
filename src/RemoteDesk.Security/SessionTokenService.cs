@@ -27,7 +27,7 @@ public sealed class SessionTokenService
     private readonly TimeProvider _timeProvider;
 
     public SessionTokenService(string signingKey, TimeProvider? timeProvider = null)
-        : this(Encoding.UTF8.GetBytes(signingKey), timeProvider)
+        : this(Encoding.UTF8.GetBytes(signingKey ?? throw new ArgumentNullException(nameof(signingKey))), timeProvider)
     {
     }
 

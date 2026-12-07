@@ -23,7 +23,7 @@ public static class SecretHasher
 
     public static bool Verify(string candidate, ReadOnlySpan<byte> expectedHash)
     {
-        if (string.IsNullOrEmpty(candidate) || expectedHash.Length != 32)
+        if (string.IsNullOrWhiteSpace(candidate) || expectedHash.Length != 32)
         {
             return false;
         }
