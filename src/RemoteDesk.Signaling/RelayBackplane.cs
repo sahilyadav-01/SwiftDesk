@@ -36,7 +36,7 @@ public sealed class InMemoryRelayBackplane : IRelayBackplane
 
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<SessionRole, Subscription>> _subscriptions = new(StringComparer.Ordinal);
 
-    public ValueTask PublishAsync(
+    public async ValueTask PublishAsync(
         string sessionId,
         SessionRole destinationRole,
         ReadOnlyMemory<byte> payload,
@@ -46,10 +46,15 @@ public sealed class InMemoryRelayBackplane : IRelayBackplane
         if (_subscriptions.TryGetValue(sessionId, out var room)
             && room.TryGetValue(destinationRole, out var sub))
         {
-            return sub.OnMessage(payload);
+            try
+            {
+                await sub.OnMessage(payload);
+            }
+            catch
+            {
+                // Isolate subscriber delivery failures from the publisher loop.
+            }
         }
-
-        return ValueTask.CompletedTask;
     }
 
     public ValueTask PublishAbortAsync(
@@ -124,15 +129,25 @@ public sealed class RedisRelayBackplane : IRelayBackplane
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<SessionRole, (Func<ReadOnlyMemory<byte>, ValueTask> OnMessage, Action<string> OnAbort)>> _subscriptions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly InMemoryRelayBackplane _fallback = new();
+    private Task? _subscriberTask;
+    private int _subscriberStarted;
 
     public RedisRelayBackplane(string connectionString)
     {
-        // Parse host:port,password=... or host:port
+        // Parse host:port,password=... or [ipv6]:port,password=...
         var parts = connectionString.Split(',', StringSplitOptions.TrimEntries);
         var endpoint = parts[0];
-        var endpointParts = endpoint.Split(':');
-        _host = endpointParts[0];
-        _port = endpointParts.Length > 1 && int.TryParse(endpointParts[1], out var p) ? p : 6379;
+        var lastColon = endpoint.LastIndexOf(':');
+        if (lastColon > 0 && !endpoint[lastColon..].Contains(']') && int.TryParse(endpoint[(lastColon + 1)..], out var p))
+        {
+            _host = endpoint[..lastColon].Trim('[', ']');
+            _port = p;
+        }
+        else
+        {
+            _host = endpoint.Trim('[', ']');
+            _port = 6379;
+        }
 
         foreach (var part in parts.Skip(1))
         {
@@ -218,6 +233,11 @@ public sealed class RedisRelayBackplane : IRelayBackplane
         var room = _subscriptions.GetOrAdd(sessionId, _ => new ConcurrentDictionary<SessionRole, (Func<ReadOnlyMemory<byte>, ValueTask>, Action<string>)>());
         room[localRole] = (onMessage, onAbort);
 
+        if (Interlocked.Exchange(ref _subscriberStarted, 1) == 0)
+        {
+            _subscriberTask = Task.Run(() => RunSubscriberLoopAsync(_cts.Token), _cts.Token);
+        }
+
         return new RedisUnsubscriber(async () =>
         {
             await localSub.DisposeAsync();
@@ -230,6 +250,156 @@ public sealed class RedisRelayBackplane : IRelayBackplane
                 }
             }
         });
+    }
+
+    private async Task RunSubscriberLoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync(_host, _port, cancellationToken);
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+
+                if (!string.IsNullOrEmpty(_password))
+                {
+                    await SendCommandAsync(stream, ["AUTH", _password], cancellationToken);
+                    _ = await reader.ReadLineAsync(cancellationToken);
+                }
+
+                await SendCommandAsync(stream, ["PSUBSCRIBE", "swiftdesk:relay:*"], cancellationToken);
+
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    var items = await ReadRespArrayAsync(reader, cancellationToken);
+                    if (items is null)
+                    {
+                        break;
+                    }
+
+                    if (items.Length == 4
+                        && string.Equals(items[0], "pmessage", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await DispatchRedisMessageAsync(items[2], items[3]);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    private async Task DispatchRedisMessageAsync(string channel, string message)
+    {
+        const string prefix = "swiftdesk:relay:";
+        if (!channel.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var remainder = channel[prefix.Length..];
+        var separator = remainder.LastIndexOf(':');
+        if (separator <= 0)
+        {
+            return;
+        }
+
+        var sessionId = remainder[..separator];
+        var suffix = remainder[(separator + 1)..];
+        if (!_subscriptions.TryGetValue(sessionId, out var room))
+        {
+            return;
+        }
+
+        if (string.Equals(suffix, "control", StringComparison.Ordinal))
+        {
+            if (message.StartsWith("ABORT:", StringComparison.Ordinal))
+            {
+                var reason = message["ABORT:".Length..];
+                foreach (var sub in room.Values)
+                {
+                    sub.OnAbort(reason);
+                }
+            }
+
+            return;
+        }
+
+        if (Enum.TryParse<SessionRole>(suffix, out var targetRole)
+            && room.TryGetValue(targetRole, out var subscriber))
+        {
+            try
+            {
+                var bytes = Base64Url.Decode(message);
+                await subscriber.OnMessage(bytes);
+            }
+            catch
+            {
+                // Ignore malformed payloads or broken subscriber sockets.
+            }
+        }
+    }
+
+    private static async Task<string[]?> ReadRespArrayAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        var header = await reader.ReadLineAsync(cancellationToken);
+        if (header is null)
+        {
+            return null;
+        }
+
+        if (!header.StartsWith('*') || !int.TryParse(header.AsSpan(1), out var count) || count <= 0)
+        {
+            return [];
+        }
+
+        var result = new string[count];
+        for (var i = 0; i < count; i++)
+        {
+            var lenLine = await reader.ReadLineAsync(cancellationToken);
+            if (lenLine is null)
+            {
+                return null;
+            }
+
+            if (lenLine.StartsWith('$') && int.TryParse(lenLine.AsSpan(1), out var byteLen))
+            {
+                if (byteLen < 0)
+                {
+                    result[i] = string.Empty;
+                    continue;
+                }
+
+                var value = await reader.ReadLineAsync(cancellationToken);
+                if (value is null)
+                {
+                    return null;
+                }
+
+                result[i] = value;
+            }
+            else
+            {
+                result[i] = lenLine.TrimStart('+', ':');
+            }
+        }
+
+        return result;
     }
 
     private static async Task SendCommandAsync(NetworkStream stream, string[] args, CancellationToken cancellationToken)
@@ -250,6 +420,17 @@ public sealed class RedisRelayBackplane : IRelayBackplane
     public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
+        if (_subscriberTask is not null)
+        {
+            try
+            {
+                await _subscriberTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
         _cts.Dispose();
         await _fallback.DisposeAsync();
     }

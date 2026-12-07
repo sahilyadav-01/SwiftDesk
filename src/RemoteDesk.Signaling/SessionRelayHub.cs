@@ -19,13 +19,14 @@ public sealed class SessionRelayHub(
         CancellationToken cancellationToken)
     {
         var room = _rooms.GetOrAdd(sessionId, id => new RelayRoom(id, _logger, _backplane));
+        room.Enter();
         try
         {
             await room.JoinAsync(role, socket, cancellationToken);
         }
         finally
         {
-            if (room.IsCompleted)
+            if (room.Leave() && room.IsCompleted)
             {
                 _rooms.TryRemove(new KeyValuePair<string, RelayRoom>(sessionId, room));
                 room.Dispose();
@@ -44,9 +45,13 @@ public sealed class SessionRelayHub(
         private readonly SemaphoreSlim _agentSendLock = new(1, 1);
         private WebSocket? _controller;
         private WebSocket? _agent;
+        private int _activePeers;
         private bool _disposed;
 
         public bool IsCompleted => _completion.Task.IsCompleted;
+
+        public void Enter() => Interlocked.Increment(ref _activePeers);
+        public bool Leave() => Interlocked.Decrement(ref _activePeers) <= 0;
 
         public async Task JoinAsync(
             SessionRole role,
@@ -55,31 +60,6 @@ public sealed class SessionRelayHub(
         {
             var targetRole = role == SessionRole.Controller ? SessionRole.Agent : SessionRole.Controller;
             var sendLock = role == SessionRole.Controller ? _controllerSendLock : _agentSendLock;
-
-            // Subscribe to backplane for cross-node clustered messages destined for this role
-            await using var sub = await backplane.SubscribeAsync(
-                sessionId,
-                role,
-                onMessage: async (payload) =>
-                {
-                    if (socket.State == WebSocketState.Open)
-                    {
-                        await sendLock.WaitAsync(cancellationToken);
-                        try
-                        {
-                            if (socket.State == WebSocketState.Open)
-                            {
-                                await socket.SendAsync(payload, WebSocketMessageType.Binary, true, cancellationToken);
-                            }
-                        }
-                        finally
-                        {
-                            sendLock.Release();
-                        }
-                    }
-                },
-                onAbort: (reason) => Abort(reason),
-                cancellationToken: cancellationToken);
 
             lock (_syncRoot)
             {
@@ -96,6 +76,45 @@ public sealed class SessionRelayHub(
                 }
             }
 
+            // Subscribe to backplane for cross-node clustered messages destined for this role
+            await using var sub = await backplane.SubscribeAsync(
+                sessionId,
+                role,
+                onMessage: async (payload) =>
+                {
+                    if (socket.State != WebSocketState.Open || _relayCancellation.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        await sendLock.WaitAsync(_relayCancellation.Token);
+                        try
+                        {
+                            if (socket.State == WebSocketState.Open)
+                            {
+                                await socket.SendAsync(payload, WebSocketMessageType.Binary, true, _relayCancellation.Token);
+                            }
+                        }
+                        finally
+                        {
+                            sendLock.Release();
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (WebSocketException)
+                    {
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                },
+                onAbort: (reason) => Abort(reason),
+                cancellationToken: cancellationToken);
+
             // Exactly ONE pump loop per connected socket.
             var pumpTask = Task.Run(
                 () => PumpSocketAsync(role, targetRole, socket, _relayCancellation.Token),
@@ -110,6 +129,13 @@ public sealed class SessionRelayHub(
             finally
             {
                 Abort("Peer session terminated.");
+                try
+                {
+                    await pumpTask;
+                }
+                catch (OperationCanceledException)
+                {
+                }
             }
         }
 

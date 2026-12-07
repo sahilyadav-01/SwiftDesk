@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
@@ -142,8 +143,9 @@ if (!string.IsNullOrWhiteSpace(postgresConn))
 
 if (!app.Environment.IsDevelopment()
     && (string.IsNullOrWhiteSpace(serverOptions.BootstrapToken)
+        || serverOptions.BootstrapToken.Length < 16
         || string.IsNullOrWhiteSpace(serverOptions.SigningKey)
-        || (serverOptions.AllowLegacyOperatorKey && string.IsNullOrWhiteSpace(serverOptions.OidcIssuer) && string.IsNullOrWhiteSpace(serverOptions.OperatorKey))
+        || (serverOptions.AllowLegacyOperatorKey && string.IsNullOrWhiteSpace(serverOptions.OidcIssuer) && (string.IsNullOrWhiteSpace(serverOptions.OperatorKey) || serverOptions.OperatorKey.Length < 16))
         || serverOptions.BootstrapToken.StartsWith("local-", StringComparison.Ordinal)
         || serverOptions.OperatorKey.StartsWith("local-", StringComparison.Ordinal)
         || serverOptions.SigningKey.StartsWith("local-", StringComparison.Ordinal)))
@@ -151,6 +153,10 @@ if (!app.Environment.IsDevelopment()
     throw new InvalidOperationException("Production credentials must be configured via environment variables and cannot use development defaults.");
 }
 
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+});
 app.UseRateLimiter();
 
 app.UseWebSockets(new WebSocketOptions
@@ -201,6 +207,11 @@ app.MapPost("/api/devices/{deviceId}/heartbeat", async (
     if (string.IsNullOrWhiteSpace(request.AgentVersion) || request.AgentVersion.Length > 40)
     {
         return Results.BadRequest(new ErrorResponse("invalid_request", "Agent version is invalid."));
+    }
+
+    if (request.Capabilities is null)
+    {
+        return Results.BadRequest(new ErrorResponse("invalid_request", "Capabilities are required."));
     }
 
     await devices.UpdateHeartbeatAsync(deviceId, request.AgentVersion, request.Capabilities, context.RequestAborted);
@@ -283,7 +294,7 @@ app.MapPost("/api/sessions", async (
 
     try
     {
-        var verifiedOperator = !string.IsNullOrWhiteSpace(auth.Identity.DisplayName) ? auth.Identity.DisplayName : auth.Identity.Subject;
+        var verifiedOperator = auth.Identity.Subject;
         var verifiedRequest = request with { OperatorName = verifiedOperator };
         var session = await sessions.CreateAsync(verifiedRequest, context.RequestAborted);
         Console.WriteLine($"[Session Created] Operator '{verifiedOperator}' requested session with device {request.DeviceId} (Session: {session.SessionId})");
@@ -326,7 +337,7 @@ app.MapGet("/api/sessions", async (
     }
 
     var recent = await sessions.GetRecentAsync(
-        auth.Identity.DisplayName,
+        auth.Identity.Subject,
         Math.Clamp(limit, 1, 50),
         context.RequestAborted);
     return Results.Ok(recent);
@@ -352,7 +363,7 @@ app.MapGet("/api/sessions/{sessionId}", async (
     try
     {
         var owner = await sessions.GetOperatorNameAsync(sessionId, context.RequestAborted);
-        var caller = !string.IsNullOrWhiteSpace(auth.Identity.DisplayName) ? auth.Identity.DisplayName : auth.Identity.Subject;
+        var caller = auth.Identity.Subject;
         var isAdmin = auth.Identity.Roles.Contains("Administrator", StringComparer.OrdinalIgnoreCase);
         if (owner is not null && !isAdmin && !string.Equals(owner, caller, StringComparison.Ordinal))
         {
@@ -421,13 +432,18 @@ app.Map("/ws/sessions/{sessionId}", async (
 
     var validation = tokenService.Validate(ticket, null, sessionId);
     if (!validation.IsValid || validation.Claims is null
-        || !await sessions.IsSessionConnectableAsync(sessionId, context.RequestAborted))
+        || !await sessions.IsTicketValidForSessionAsync(
+            sessionId,
+            validation.Claims.DeviceId,
+            validation.Claims.Permissions,
+            context.RequestAborted))
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
         return;
     }
 
     using var socket = await context.WebSockets.AcceptWebSocketAsync();
+    var duplicateRejected = false;
     try
     {
         await sessions.SetStateAsync(sessionId, SessionState.Active, context.RequestAborted);
@@ -437,13 +453,17 @@ app.Map("/ws/sessions/{sessionId}", async (
     }
     catch (InvalidOperationException)
     {
+        duplicateRejected = true;
         socket.Abort();
     }
     finally
     {
-        await sessions.SetStateAsync(sessionId, SessionState.Disconnected);
-        await audit.RecordEventAsync("SessionDisconnected", validation.Claims.DeviceId, sessionId, null, $"Role: {validation.Claims.Role}");
-        Console.WriteLine($"[Relay Disconnected] Role: {validation.Claims.Role} left session {sessionId}");
+        if (!duplicateRejected)
+        {
+            await sessions.SetStateAsync(sessionId, SessionState.Disconnected);
+            await audit.RecordEventAsync("SessionDisconnected", validation.Claims.DeviceId, sessionId, null, $"Role: {validation.Claims.Role}");
+            Console.WriteLine($"[Relay Disconnected] Role: {validation.Claims.Role} left session {sessionId}");
+        }
     }
 });
 
