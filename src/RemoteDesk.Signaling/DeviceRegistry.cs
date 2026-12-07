@@ -47,6 +47,7 @@ public sealed class DeviceRegistry : IDeviceStore
     private readonly ConcurrentDictionary<string, DeviceRecord> _devices = new(StringComparer.Ordinal);
     private readonly TimeProvider _timeProvider;
     private readonly string? _storagePath;
+    private readonly object _persistLock = new();
 
     public DeviceRegistry(TimeProvider timeProvider, string? storagePath = null)
     {
@@ -122,15 +123,20 @@ public sealed class DeviceRegistry : IDeviceStore
                 Directory.CreateDirectory(directory);
             }
 
-            var items = _devices.Values.Select(d => new PersistedDeviceItem(
-                d.DeviceId,
-                d.Name,
-                d.Platform,
-                Convert.ToBase64String(d.SecretHash),
-                d.EnrolledAt)).ToList();
+            lock (_persistLock)
+            {
+                var items = _devices.Values.Select(d => new PersistedDeviceItem(
+                    d.DeviceId,
+                    d.Name,
+                    d.Platform,
+                    Convert.ToBase64String(d.SecretHash),
+                    d.EnrolledAt)).ToList();
 
-            var json = JsonSerializer.Serialize(items, SerializerOptions);
-            File.WriteAllText(_storagePath, json);
+                var json = JsonSerializer.Serialize(items, SerializerOptions);
+                var tempPath = $"{_storagePath}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, _storagePath, overwrite: true);
+            }
         }
         catch
         {
@@ -172,24 +178,6 @@ public sealed class DeviceRegistry : IDeviceStore
         if (_devices.TryGetValue(deviceId, out var device))
         {
             return SecretHasher.Verify(secret, device.SecretHash);
-        }
-
-        // Resilient recovery: If a previously enrolled device authenticates with its secret
-        // (for example across signaling server restarts in standalone mode), automatically register
-        // it so its existing SwiftDesk ID remains functional and valid.
-        if (deviceId.Length == 12 && deviceId.All(char.IsAsciiDigit))
-        {
-            var record = new DeviceRecord(
-                deviceId,
-                $"Device-{deviceId[..4]}",
-                "Unknown",
-                SecretHasher.Hash(secret),
-                _timeProvider.GetUtcNow());
-            if (_devices.TryAdd(deviceId, record))
-            {
-                SavePersistedDevices();
-                return true;
-            }
         }
 
         return false;

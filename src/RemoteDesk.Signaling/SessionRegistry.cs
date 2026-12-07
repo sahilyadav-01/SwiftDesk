@@ -26,13 +26,18 @@ public sealed class SessionRegistry(
     private readonly TimeProvider _timeProvider = timeProvider;
     private readonly RemoteDeskServerOptions _options = options;
 
-    public SessionSnapshot Create(CreateSessionRequest request)
+    public Task<SessionSnapshot> CreateAsync(CreateSessionRequest request, CancellationToken cancellationToken = default) =>
+        CreateCoreAsync(request, cancellationToken);
+
+    private async Task<SessionSnapshot> CreateCoreAsync(CreateSessionRequest request, CancellationToken cancellationToken)
     {
         ProtocolValidation.Validate(request);
-        if (!_devices.ExistsAsync(request.DeviceId).GetAwaiter().GetResult())
+        if (!await _devices.ExistsAsync(request.DeviceId, cancellationToken))
         {
             throw new KeyNotFoundException("Target device was not found.");
         }
+
+        PruneStaleSessions();
 
         for (var attempt = 0; attempt < 5; attempt++)
         {
@@ -53,6 +58,25 @@ public sealed class SessionRegistry(
         }
 
         throw new InvalidOperationException("Unable to allocate a unique session identifier.");
+    }
+
+    private void PruneStaleSessions()
+    {
+        if (_sessions.Count <= 1000)
+        {
+            return;
+        }
+
+        var cutoff = _timeProvider.GetUtcNow().AddHours(-1);
+        foreach (var pair in _sessions)
+        {
+            var snapshot = GetFreshSnapshot(pair.Value);
+            if (snapshot.State is SessionState.Expired or SessionState.Declined or SessionState.Disconnected
+                && snapshot.ExpiresAt < cutoff)
+            {
+                _sessions.TryRemove(pair.Key, out _);
+            }
+        }
     }
 
     public IReadOnlyList<PendingSessionRequest> GetPendingForDevice(string deviceId) => _sessions.Values
@@ -174,6 +198,28 @@ public sealed class SessionRegistry(
         }
     }
 
+    public Task<bool> IsTicketValidForSessionAsync(
+        string sessionId,
+        string deviceId,
+        SessionPermission grantedPermissions,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session))
+        {
+            return Task.FromResult(false);
+        }
+
+        lock (session.SyncRoot)
+        {
+            RefreshExpiry(session);
+            var snapshot = session.Snapshot;
+            return Task.FromResult(
+                snapshot.State is SessionState.Approved or SessionState.Active
+                && string.Equals(snapshot.DeviceId, deviceId, StringComparison.Ordinal)
+                && snapshot.GrantedPermissions == grantedPermissions);
+        }
+    }
+
     public TokenValidationResult ValidateTicket(string sessionId, string ticket)
     {
         var result = _tokenService.Validate(ticket, expectedSessionId: sessionId);
@@ -253,9 +299,6 @@ public sealed class SessionRegistry(
             session.AgentTicket = null;
         }
     }
-
-    public Task<SessionSnapshot> CreateAsync(CreateSessionRequest request, CancellationToken cancellationToken = default) =>
-        Task.FromResult(Create(request));
 
     public Task<IReadOnlyList<PendingSessionRequest>> GetPendingForDeviceAsync(string deviceId, CancellationToken cancellationToken = default) =>
         Task.FromResult(GetPendingForDevice(deviceId));

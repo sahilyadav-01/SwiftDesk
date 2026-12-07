@@ -4,7 +4,8 @@ namespace RemoteDesk.Signaling;
 
 public sealed class InMemoryAuditStore(TimeProvider timeProvider) : IAuditStore
 {
-    private readonly ConcurrentBag<AuditEvent> _events = [];
+    private const int MaxStoredEvents = 10_000;
+    private readonly ConcurrentQueue<AuditEvent> _events = new();
     private readonly TimeProvider _timeProvider = timeProvider;
     private long _idSequence;
 
@@ -26,7 +27,11 @@ public sealed class InMemoryAuditStore(TimeProvider timeProvider) : IAuditStore
             detailsJson,
             _timeProvider.GetUtcNow());
 
-        _events.Add(auditEvent);
+        _events.Enqueue(auditEvent);
+        while (_events.Count > MaxStoredEvents && _events.TryDequeue(out _))
+        {
+        }
+
         return Task.CompletedTask;
     }
 

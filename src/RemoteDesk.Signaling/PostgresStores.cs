@@ -454,7 +454,7 @@ public sealed class PostgresSessionStore(
         {
             state = SessionState.Expired;
         }
-        else if (ticketExpiresAt.HasValue && now >= ticketExpiresAt.Value && state != SessionState.Active)
+        else if (state == SessionState.Approved && ticketExpiresAt.HasValue && now >= ticketExpiresAt.Value)
         {
             state = SessionState.Expired;
         }
@@ -513,6 +513,49 @@ public sealed class PostgresSessionStore(
         return now < ticketExpiresAt;
     }
 
+    public async Task<bool> IsTicketValidForSessionAsync(
+        string sessionId,
+        string deviceId,
+        SessionPermission grantedPermissions,
+        CancellationToken cancellationToken = default)
+    {
+        var now = _timeProvider.GetUtcNow();
+        const string sql = """
+            SELECT device_id, granted_permissions, state, expires_at, ticket_expires_at
+            FROM sessions
+            WHERE session_id = $1
+            LIMIT 1;
+            """;
+
+        await using var command = _dataSource.CreateCommand(sql);
+        command.Parameters.AddWithValue(sessionId);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return false;
+        }
+
+        var rowDeviceId = reader.GetString(0);
+        var rowPermissions = (SessionPermission)reader.GetInt32(1);
+        var state = Enum.Parse<SessionState>(reader.GetString(2));
+        if (state is not (SessionState.Approved or SessionState.Active))
+        {
+            return false;
+        }
+
+        if (!string.Equals(rowDeviceId, deviceId, StringComparison.Ordinal) || rowPermissions != grantedPermissions)
+        {
+            return false;
+        }
+
+        var ticketExpiresAt = reader.IsDBNull(4)
+            ? reader.GetFieldValue<DateTimeOffset>(3)
+            : reader.GetFieldValue<DateTimeOffset>(4);
+
+        return now < ticketExpiresAt;
+    }
+
     public async Task<IReadOnlyList<RecentSessionResponse>> GetRecentAsync(
         string operatorName,
         int limit,
@@ -522,7 +565,8 @@ public sealed class PostgresSessionStore(
         const string sql = """
             SELECT session_id, device_id, operator_name, granted_permissions,
                    CASE
-                       WHEN state IN ('Pending', 'Approved') AND expires_at <= $2 THEN 'Expired'
+                       WHEN state = 'Pending' AND expires_at <= $2 THEN 'Expired'
+                       WHEN state = 'Approved' AND ticket_expires_at IS NOT NULL AND ticket_expires_at <= $2 THEN 'Expired'
                        ELSE state
                    END AS effective_state,
                    created_at
