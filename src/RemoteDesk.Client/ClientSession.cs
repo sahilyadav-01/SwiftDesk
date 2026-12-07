@@ -68,6 +68,7 @@ internal sealed class ClientSession(
 
     private async Task ReceivePumpLoopAsync(CancellationToken cancellationToken)
     {
+        long lastSequence = -1;
         try
         {
             while (socket.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
@@ -77,6 +78,14 @@ internal sealed class ClientSession(
                 {
                     break;
                 }
+
+                if (!string.Equals(envelope.SessionId, sessionId, StringComparison.Ordinal)
+                    || envelope.Sequence <= lastSequence)
+                {
+                    throw new InvalidDataException("Received control envelope with invalid session ID or sequence.");
+                }
+
+                lastSequence = envelope.Sequence;
 
                 switch (envelope.Kind)
                 {
@@ -280,7 +289,11 @@ internal sealed class ClientSession(
         _sessionCts?.Cancel();
         if (_pointerMovePumpTask is not null)
         {
-            await _pointerMovePumpTask;
+            try
+            {
+                await _pointerMovePumpTask;
+            }
+            catch (OperationCanceledException) { }
         }
 
         if (_receivePumpTask is not null)
@@ -299,12 +312,19 @@ internal sealed class ClientSession(
 
         if (socket.State == WebSocketState.Open)
         {
-            await socket.CloseAsync(
-                WebSocketCloseStatus.NormalClosure,
-                "Client closed",
-                CancellationToken.None);
+            try
+            {
+                await socket.CloseAsync(
+                    WebSocketCloseStatus.NormalClosure,
+                    "Client closed",
+                    CancellationToken.None);
+            }
+            catch (WebSocketException) { }
+            catch (OperationCanceledException) { }
         }
 
+        _sessionCts?.Dispose();
+        _sessionCts = null;
         socket.Dispose();
         _sendLock.Dispose();
     }

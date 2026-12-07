@@ -26,7 +26,7 @@ internal sealed class AgentSession(
 
     public async Task RunAsync(ClientWebSocket socket, CancellationToken cancellationToken)
     {
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _sessionCts = linkedCts;
 
         var ready = new PeerReadyMessage(deviceId, SessionRole.Agent);
@@ -151,9 +151,19 @@ internal sealed class AgentSession(
                     // controller has assembled this one. The capture task continues
                     // replacing the single pending slot, so the next frame sent is
                     // the newest available rather than the next stale queued frame.
-                    await acknowledgement.Task.WaitAsync(cancellationToken);
-                    Interlocked.CompareExchange(ref _pendingRelayFrameAck, null, acknowledgement);
-                    Volatile.Write(ref _pendingRelayFrameSequence, 0);
+                    try
+                    {
+                        await acknowledgement.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellationToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Resume streaming with the latest frame if an ack is lost.
+                    }
+                    finally
+                    {
+                        Interlocked.CompareExchange(ref _pendingRelayFrameAck, null, acknowledgement);
+                        Volatile.Write(ref _pendingRelayFrameSequence, 0);
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -379,11 +389,29 @@ internal sealed class AgentSession(
 
     public async ValueTask DisposeAsync()
     {
-        _sessionCts?.Cancel();
+        if (_sessionCts is not null)
+        {
+            _sessionCts.Cancel();
+        }
+
+        if (_screenStreamTask is not null)
+        {
+            try
+            {
+                await _screenStreamTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+
         if (_rtc is not null)
         {
             await _rtc.DisposeAsync();
         }
+
+        _sessionCts?.Dispose();
+        _sessionCts = null;
         _sendLock.Dispose();
     }
 }

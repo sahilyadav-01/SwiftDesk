@@ -241,7 +241,7 @@ static async Task RunSessionAsync(
     try
     {
         using var socket = await api.ConnectSessionAsync(request.SessionId, ticket, cancellationToken);
-        var session = new AgentSession(
+        await using var session = new AgentSession(
             deviceId,
             request,
             grantedPermissions,
