@@ -44,7 +44,9 @@ internal static class PlatformAdapterFactory
         // 2. Check standard system directory path
         var keyPath = OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "SwiftDesk", "reboot.key")
-            : "/etc/swiftdesk/reboot.key";
+            : OperatingSystem.IsMacOS()
+                ? "/Library/Application Support/SwiftDesk/reboot.key"
+                : "/etc/swiftdesk/reboot.key";
 
         if (File.Exists(keyPath))
         {

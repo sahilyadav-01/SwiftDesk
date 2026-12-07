@@ -21,13 +21,6 @@ internal static class UserConsentPrompt
             return false;
         }
 
-        var envAuto = Environment.GetEnvironmentVariable("REMOTEDESK_AUTO_APPROVE");
-        if (string.Equals(envAuto, "1", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(envAuto, "true", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
         if (OperatingSystem.IsWindows())
         {
             var message = $"{request.OperatorName} wants to connect to this computer.\n\n"

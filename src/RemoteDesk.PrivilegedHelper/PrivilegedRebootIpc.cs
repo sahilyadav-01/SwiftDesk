@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using RemoteDesk.Core;
 using RemoteDesk.Security;
@@ -21,42 +23,89 @@ public sealed class PrivilegedRebootIpcServer(
     {
         while (!cancellationToken.IsCancellationRequested)
         {
+            try
+            {
+                await _connectionSlots.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
             NamedPipeServerStream server;
             try
             {
-                server = new NamedPipeServerStream(
-                    _pipeName,
-                    PipeDirection.InOut,
-                    MaxConcurrentConnections,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                server = CreateServerStream();
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
+                _connectionSlots.Release();
                 break;
+            }
+            catch
+            {
+                _connectionSlots.Release();
+                continue;
             }
 
             try
             {
                 await server.WaitForConnectionAsync(cancellationToken);
-                if (!await _connectionSlots.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken))
-                {
-                    server.Dispose();
-                    continue;
-                }
-
                 _ = HandleConnectionAsync(server, cancellationToken);
             }
             catch (OperationCanceledException)
             {
                 server.Dispose();
+                _connectionSlots.Release();
                 break;
             }
             catch
             {
                 server.Dispose();
+                _connectionSlots.Release();
             }
         }
+    }
+
+    private NamedPipeServerStream CreateServerStream()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var pipeSecurity = new PipeSecurity();
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+            pipeSecurity.AddAccessRule(new PipeAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                PipeAccessRights.FullControl,
+                AccessControlType.Allow));
+            using var currentIdentity = WindowsIdentity.GetCurrent();
+            if (currentIdentity.User is { } userSid)
+            {
+                pipeSecurity.AddAccessRule(new PipeAccessRule(
+                    userSid,
+                    PipeAccessRights.FullControl,
+                    AccessControlType.Allow));
+            }
+
+            return NamedPipeServerStreamAcl.Create(
+                _pipeName,
+                PipeDirection.InOut,
+                MaxConcurrentConnections,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous,
+                inBufferSize: 0,
+                outBufferSize: 0,
+                pipeSecurity);
+        }
+
+        return new NamedPipeServerStream(
+            _pipeName,
+            PipeDirection.InOut,
+            MaxConcurrentConnections,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous);
     }
 
     private async Task HandleConnectionAsync(NamedPipeServerStream stream, CancellationToken cancellationToken)

@@ -23,10 +23,16 @@ public sealed class SystemRebootExecutor : IRebootExecutor
             var psi = new ProcessStartInfo
             {
                 FileName = "shutdown.exe",
-                Arguments = $"/r /t 2 /d p:4:1 /c \"{sanitizedReason}\"",
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            psi.ArgumentList.Add("/r");
+            psi.ArgumentList.Add("/t");
+            psi.ArgumentList.Add("2");
+            psi.ArgumentList.Add("/d");
+            psi.ArgumentList.Add("p:4:1");
+            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add(sanitizedReason);
             using var proc = Process.Start(psi);
         }
         else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
@@ -34,10 +40,12 @@ public sealed class SystemRebootExecutor : IRebootExecutor
             var psi = new ProcessStartInfo
             {
                 FileName = "/sbin/shutdown",
-                Arguments = $"-r +0 \"{sanitizedReason}\"",
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            psi.ArgumentList.Add("-r");
+            psi.ArgumentList.Add("+0");
+            psi.ArgumentList.Add(sanitizedReason);
             using var proc = Process.Start(psi);
         }
         else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
@@ -45,10 +53,12 @@ public sealed class SystemRebootExecutor : IRebootExecutor
             var psi = new ProcessStartInfo
             {
                 FileName = "/sbin/shutdown",
-                Arguments = $"-r now \"{sanitizedReason}\"",
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            psi.ArgumentList.Add("-r");
+            psi.ArgumentList.Add("now");
+            psi.ArgumentList.Add(sanitizedReason);
             using var proc = Process.Start(psi);
         }
     }
@@ -68,7 +78,7 @@ public sealed class SimulatedRebootExecutor : IRebootExecutor
 
 public sealed class PrivilegedRebootEngine
 {
-    private static readonly Regex UnsafeReasonCharsRegex = new(@"[\r\n;&|`$<>^]", RegexOptions.Compiled);
+    private static readonly Regex UnsafeReasonCharsRegex = new(@"[\r\n;&|$<>^""\\]", RegexOptions.Compiled);
     private readonly byte[] _secretKey;
     private readonly IRebootExecutor _executor;
     private readonly TimeProvider _timeProvider;
