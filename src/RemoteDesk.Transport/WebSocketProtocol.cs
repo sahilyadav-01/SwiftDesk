@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using RemoteDesk.Protocol;
 
@@ -8,19 +9,30 @@ namespace RemoteDesk.Transport;
 public static class WebSocketProtocol
 {
     public const int MaxControlMessageBytes = 64 * 1024;
+    private static readonly ConditionalWeakTable<WebSocket, SemaphoreSlim> SendLocks = new();
 
-    public static Task SendAsync(
+    public static async Task SendAsync(
         WebSocket socket,
         ControlEnvelope envelope,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(socket);
         var bytes = Encoding.UTF8.GetBytes(ProtocolJson.Serialize(envelope));
         if (bytes.Length > MaxControlMessageBytes)
         {
             throw new InvalidDataException("Control message exceeds the size limit.");
         }
 
-        return socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+        var sendLock = SendLocks.GetOrCreateValue(socket);
+        await sendLock.WaitAsync(cancellationToken);
+        try
+        {
+            await socket.SendAsync(bytes, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+        }
+        finally
+        {
+            sendLock.Release();
+        }
     }
 
     public static async ValueTask<ControlEnvelope?> ReceiveAsync(

@@ -7,6 +7,7 @@ public sealed class RtcPeerCoordinator : IAsyncDisposable
 {
     private readonly RTCPeerConnection _peerConnection;
     private readonly DataChannelMessageFramer _messageFramer = new();
+    private readonly object _channelLock = new();
     private RTCDataChannel? _dataChannel;
     private readonly TaskCompletionSource<bool> _dataChannelReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -14,7 +15,16 @@ public sealed class RtcPeerCoordinator : IAsyncDisposable
     public event Action<byte[]>? OnBinaryDataReceived;
     public event Action<string>? OnConnectionStateChange;
 
-    public bool IsDataChannelOpen => _dataChannel?.readyState == RTCDataChannelState.open;
+    public bool IsDataChannelOpen
+    {
+        get
+        {
+            lock (_channelLock)
+            {
+                return _dataChannel?.readyState == RTCDataChannelState.open;
+            }
+        }
+    }
 
     public RtcPeerCoordinator()
     {
@@ -63,7 +73,16 @@ public sealed class RtcPeerCoordinator : IAsyncDisposable
 
     private void AttachDataChannel(RTCDataChannel channel)
     {
-        _dataChannel = channel;
+        lock (_channelLock)
+        {
+            if (_dataChannel is not null && !ReferenceEquals(_dataChannel, channel))
+            {
+                _dataChannel.close();
+            }
+
+            _dataChannel = channel;
+        }
+
         channel.onopen += () =>
         {
             _dataChannelReady.TrySetResult(true);
@@ -95,7 +114,12 @@ public sealed class RtcPeerCoordinator : IAsyncDisposable
             sdp = offer.Sdp,
         };
 
-        _peerConnection.setRemoteDescription(init);
+        var result = _peerConnection.setRemoteDescription(init);
+        if (result != SetDescriptionResultEnum.OK)
+        {
+            throw new InvalidOperationException($"Failed to set remote offer description: {result}");
+        }
+
         var answer = _peerConnection.createAnswer();
         await _peerConnection.setLocalDescription(answer);
         return new RtcSessionDescriptionMessage("answer", answer.sdp);
@@ -109,7 +133,11 @@ public sealed class RtcPeerCoordinator : IAsyncDisposable
             sdp = answer.Sdp,
         };
 
-        _peerConnection.setRemoteDescription(init);
+        var result = _peerConnection.setRemoteDescription(init);
+        if (result != SetDescriptionResultEnum.OK)
+        {
+            throw new InvalidOperationException($"Failed to set remote answer description: {result}");
+        }
     }
 
     public void AddIceCandidate(RtcIceCandidateMessage candidate)
@@ -124,37 +152,46 @@ public sealed class RtcPeerCoordinator : IAsyncDisposable
 
     public bool TrySendData(byte[] data)
     {
-        if (_dataChannel?.readyState == RTCDataChannelState.open)
+        lock (_channelLock)
         {
-            // Returning true means the open data channel owns this frame. When it is
-            // congested, deliberately drop the frame instead of duplicating it onto
-            // the reliable WebSocket fallback or growing latency without bound.
-            if (_dataChannel.bufferedAmount > 0)
+            if (_dataChannel?.readyState == RTCDataChannelState.open)
             {
-                return true;
-            }
-
-            try
-            {
-                foreach (var packet in _messageFramer.Encode(data))
+                // Returning true means the open data channel owns this frame. When it is
+                // congested, deliberately drop the frame instead of duplicating it onto
+                // the reliable WebSocket fallback or growing latency without bound.
+                if (_dataChannel.bufferedAmount > 0)
                 {
-                    _dataChannel.send(packet);
+                    return true;
                 }
 
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
+                try
+                {
+                    foreach (var packet in _messageFramer.Encode(data))
+                    {
+                        _dataChannel.send(packet);
+                    }
 
-        return false;
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
     }
 
     public ValueTask DisposeAsync()
     {
-        _dataChannel?.close();
+        _dataChannelReady.TrySetCanceled();
+        lock (_channelLock)
+        {
+            _dataChannel?.close();
+            _dataChannel = null;
+        }
+
         _peerConnection.close();
         _peerConnection.Dispose();
         return ValueTask.CompletedTask;

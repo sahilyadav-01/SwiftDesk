@@ -21,7 +21,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         CancellationToken cancellationToken = default) =>
         SendAsync<DeviceEnrollmentRequest, DeviceEnrollmentResponse>(
             HttpMethod.Post,
-            "/api/devices/enroll",
+            "api/devices/enroll",
             request,
             "X-Bootstrap-Token",
             bootstrapToken,
@@ -34,7 +34,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         CancellationToken cancellationToken = default) =>
         SendWithoutResponseAsync(
             HttpMethod.Post,
-            $"/api/devices/{Uri.EscapeDataString(deviceId)}/heartbeat",
+            $"api/devices/{Uri.EscapeDataString(deviceId)}/heartbeat",
             request,
             "X-Device-Secret",
             deviceSecret,
@@ -46,7 +46,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         CancellationToken cancellationToken = default) =>
         SendAsync<object, IReadOnlyList<PendingSessionRequest>>(
             HttpMethod.Get,
-            $"/api/devices/{Uri.EscapeDataString(deviceId)}/requests",
+            $"api/devices/{Uri.EscapeDataString(deviceId)}/requests",
             null,
             "X-Device-Secret",
             deviceSecret,
@@ -60,7 +60,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         CancellationToken cancellationToken = default) =>
         SendAsync<ApproveSessionRequest, ApproveSessionResponse>(
             HttpMethod.Post,
-            $"/api/devices/{Uri.EscapeDataString(deviceId)}/requests/{Uri.EscapeDataString(sessionId)}",
+            $"api/devices/{Uri.EscapeDataString(deviceId)}/requests/{Uri.EscapeDataString(sessionId)}",
             request,
             "X-Device-Secret",
             deviceSecret,
@@ -74,7 +74,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         var (header, value) = ResolveOperatorHeader(operatorTokenOrKey);
         return SendAsync<CreateSessionRequest, CreateSessionResponse>(
             HttpMethod.Post,
-            "/api/sessions",
+            "api/sessions",
             request,
             header,
             value,
@@ -89,7 +89,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         var (header, value) = ResolveOperatorHeader(operatorTokenOrKey);
         return SendAsync<object, SessionStatusResponse>(
             HttpMethod.Get,
-            $"/api/sessions/{Uri.EscapeDataString(sessionId)}",
+            $"api/sessions/{Uri.EscapeDataString(sessionId)}",
             null,
             header,
             value,
@@ -104,7 +104,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
         var (header, value) = ResolveOperatorHeader(operatorTokenOrKey);
         return SendAsync<object, IReadOnlyList<RecentSessionResponse>>(
             HttpMethod.Get,
-            $"/api/sessions?limit={Math.Clamp(limit, 1, 50)}",
+            $"api/sessions?limit={Math.Clamp(limit, 1, 50)}",
             null,
             header,
             value,
@@ -123,7 +123,7 @@ public sealed class SignalingApiClient(HttpClient httpClient)
             return ("Authorization", tokenOrKey);
         }
 
-        if (tokenOrKey.Contains('.'))
+        if (tokenOrKey.Count(static ch => ch == '.') == 2)
         {
             return ("Authorization", $"Bearer {tokenOrKey}");
         }
@@ -138,15 +138,15 @@ public sealed class SignalingApiClient(HttpClient httpClient)
     {
         var baseUri = _httpClient.BaseAddress
             ?? throw new InvalidOperationException("HttpClient.BaseAddress is required.");
-        var builder = new UriBuilder(new Uri(baseUri, $"/ws/sessions/{Uri.EscapeDataString(sessionId)}"))
+        var builder = new UriBuilder(new Uri(baseUri, $"ws/sessions/{Uri.EscapeDataString(sessionId)}"))
         {
             Scheme = baseUri.Scheme == Uri.UriSchemeHttps ? "wss" : "ws",
         };
 
         var socket = new ClientWebSocket();
-        socket.Options.SetRequestHeader("Authorization", $"Bearer {ticket}");
         try
         {
+            socket.Options.SetRequestHeader("Authorization", $"Bearer {ticket}");
             await socket.ConnectAsync(builder.Uri, cancellationToken);
             return socket;
         }

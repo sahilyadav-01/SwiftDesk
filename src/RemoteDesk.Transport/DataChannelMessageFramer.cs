@@ -73,7 +73,8 @@ public sealed class DataChannelMessageFramer
         var chunkIndex = BinaryPrimitives.ReadInt32BigEndian(packet.AsSpan(12, 4));
         var chunkCount = BinaryPrimitives.ReadInt32BigEndian(packet.AsSpan(16, 4));
         var messageLength = BinaryPrimitives.ReadInt32BigEndian(packet.AsSpan(20, 4));
-        var maximumChunkCount = (MaximumMessageLength + MaximumChunkPayload - 1) / MaximumChunkPayload;
+        const int minimumChunkPayload = 1024;
+        var maximumChunkCount = (MaximumMessageLength + minimumChunkPayload - 1) / minimumChunkPayload;
         if (messageId <= 0
             || messageLength <= 0
             || messageLength > MaximumMessageLength

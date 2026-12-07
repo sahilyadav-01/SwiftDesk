@@ -10,6 +10,7 @@ public sealed class SafeFileReceiver : IAsyncDisposable
     private readonly string _destinationPath;
     private readonly FileStream _stream;
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _completed;
     private long _written;
 
@@ -66,63 +67,107 @@ public sealed class SafeFileReceiver : IAsyncDisposable
         ReadOnlyMemory<byte> data,
         CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_completed, this);
-
-        if (offset != _written)
+        await _gate.WaitAsync(cancellationToken);
+        try
         {
-            throw new InvalidDataException($"Expected byte offset {_written}, received {offset}.");
-        }
+            ObjectDisposedException.ThrowIf(_completed, this);
 
-        if (data.IsEmpty || _written + data.Length > _offer.FileSize)
+            if (offset != _written)
+            {
+                throw new InvalidDataException($"Expected byte offset {_written}, received {offset}.");
+            }
+
+            if (data.IsEmpty || _written + data.Length > _offer.FileSize)
+            {
+                throw new InvalidDataException("Chunk is empty or exceeds the declared file size.");
+            }
+
+            await _stream.WriteAsync(data, cancellationToken);
+            _hash.AppendData(data.Span);
+            _written += data.Length;
+        }
+        finally
         {
-            throw new InvalidDataException("Chunk is empty or exceeds the declared file size.");
+            _gate.Release();
         }
-
-        await _stream.WriteAsync(data, cancellationToken);
-        _hash.AppendData(data.Span);
-        _written += data.Length;
     }
 
     public async ValueTask<string> CompleteAsync(CancellationToken cancellationToken = default)
     {
-        ObjectDisposedException.ThrowIf(_completed, this);
-
-        if (_written != _offer.FileSize)
+        await _gate.WaitAsync(cancellationToken);
+        try
         {
-            throw new InvalidDataException($"Expected {_offer.FileSize} bytes, received {_written}.");
-        }
+            ObjectDisposedException.ThrowIf(_completed, this);
 
-        await _stream.FlushAsync(cancellationToken);
-        await _stream.DisposeAsync();
+            if (_written != _offer.FileSize)
+            {
+                throw new InvalidDataException($"Expected {_offer.FileSize} bytes, received {_written}.");
+            }
 
-        var actualHash = Convert.ToHexString(_hash.GetHashAndReset());
-        if (!string.Equals(actualHash, _offer.Sha256, StringComparison.OrdinalIgnoreCase))
-        {
-            File.Delete(_temporaryPath);
+            await _stream.FlushAsync(cancellationToken);
+            await _stream.DisposeAsync();
             _completed = true;
-            throw new InvalidDataException("The transferred file failed its SHA-256 integrity check.");
-        }
 
-        File.Move(_temporaryPath, _destinationPath, overwrite: false);
-        _completed = true;
-        return _destinationPath;
+            var actualHash = Convert.ToHexString(_hash.GetHashAndReset());
+            if (!string.Equals(actualHash, _offer.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                TryDeleteTemporaryFile();
+                throw new InvalidDataException("The transferred file failed its SHA-256 integrity check.");
+            }
+
+            try
+            {
+                File.Move(_temporaryPath, _destinationPath, overwrite: false);
+            }
+            catch
+            {
+                TryDeleteTemporaryFile();
+                throw;
+            }
+
+            return _destinationPath;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_completed)
+        await _gate.WaitAsync();
+        try
         {
+            if (!_completed)
+            {
+                _completed = true;
+                await _stream.DisposeAsync();
+                TryDeleteTemporaryFile();
+            }
+
             _hash.Dispose();
-            return;
         }
-
-        _completed = true;
-        await _stream.DisposeAsync();
-        _hash.Dispose();
-
-        if (File.Exists(_temporaryPath))
+        finally
         {
-            File.Delete(_temporaryPath);
+            _gate.Release();
+            _gate.Dispose();
+        }
+    }
+
+    private void TryDeleteTemporaryFile()
+    {
+        try
+        {
+            if (File.Exists(_temporaryPath))
+            {
+                File.Delete(_temporaryPath);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 }
