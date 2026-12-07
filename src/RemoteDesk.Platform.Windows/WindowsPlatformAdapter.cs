@@ -172,39 +172,48 @@ public sealed partial class WindowsPlatformAdapter(IPrivilegedRebootClient? rebo
             }
 
             ScreenFrame frame;
-            using (var capturedBitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb))
+            try
             {
-                using (var graphics = Graphics.FromImage(capturedBitmap))
+                using (var capturedBitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb))
                 {
-                    graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
-                }
+                    using (var graphics = Graphics.FromImage(capturedBitmap))
+                    {
+                        graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                    }
 
-                var scale = Math.Min(1d, Math.Min(
-                    MaxStreamWidth / (double)width,
-                    MaxStreamHeight / (double)height));
-                var streamWidth = Math.Max(1, (int)Math.Round(width * scale));
-                var streamHeight = Math.Max(1, (int)Math.Round(height * scale));
-                using var scaledBitmap = scale < 1d
-                    ? new Bitmap(capturedBitmap, new Size(streamWidth, streamHeight))
-                    : null;
-                var outputBitmap = scaledBitmap ?? capturedBitmap;
+                    var scale = Math.Min(1d, Math.Min(
+                        MaxStreamWidth / (double)width,
+                        MaxStreamHeight / (double)height));
+                    var streamWidth = Math.Max(1, (int)Math.Round(width * scale));
+                    var streamHeight = Math.Max(1, (int)Math.Round(height * scale));
+                    using var scaledBitmap = scale < 1d
+                        ? new Bitmap(capturedBitmap, new Size(streamWidth, streamHeight))
+                        : null;
+                    var outputBitmap = scaledBitmap ?? capturedBitmap;
 
-                using var stream = new MemoryStream();
-                if (JpegEncoder is not null)
-                {
-                    outputBitmap.Save(stream, JpegEncoder, JpegParameters);
+                    using var stream = new MemoryStream();
+                    if (JpegEncoder is not null)
+                    {
+                        outputBitmap.Save(stream, JpegEncoder, JpegParameters);
+                    }
+                    else
+                    {
+                        outputBitmap.Save(stream, ImageFormat.Jpeg);
+                    }
+                    frame = new ScreenFrame(
+                        Interlocked.Increment(ref sequence),
+                        streamWidth,
+                        streamHeight,
+                        "Jpeg",
+                        stream.ToArray(),
+                        DateTimeOffset.UtcNow);
                 }
-                else
-                {
-                    outputBitmap.Save(stream, ImageFormat.Jpeg);
-                }
-                frame = new ScreenFrame(
-                    Interlocked.Increment(ref sequence),
-                    streamWidth,
-                    streamHeight,
-                    "Jpeg",
-                    stream.ToArray(),
-                    DateTimeOffset.UtcNow);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // Desktop may be temporarily inaccessible (e.g. UAC prompt or lock screen).
+                await Task.Delay(250, cancellationToken);
+                continue;
             }
 
             yield return frame;
@@ -370,25 +379,60 @@ public sealed partial class WindowsPlatformAdapter(IPrivilegedRebootClient? rebo
     }
 
     private static (ushort VirtualKey, ushort UnicodeChar) ResolveKey(string key) =>
-        key.ToUpperInvariant() switch
-        {
-            "ENTER" or "RETURN" => (0x0D, 0),
-            "BACKSPACE" or "BACK" => (0x08, 0),
-            "TAB" => (0x09, 0),
-            "ESCAPE" or "ESC" => (0x1B, 0),
-            "SPACE" => (0x20, 0),
-            "LEFT" => (0x25, 0),
-            "UP" => (0x26, 0),
-            "RIGHT" => (0x27, 0),
-            "DOWN" => (0x28, 0),
-            "DELETE" or "DEL" => (0x2E, 0),
-            "HOME" => (0x24, 0),
-            "END" => (0x23, 0),
-            "PAGEUP" => (0x21, 0),
-            "PAGEDOWN" => (0x22, 0),
-            _ when key.Length == 1 => (0, key[0]),
-            _ => (0, 0),
-        };
+        key.Length == 1
+            ? (0, key[0])
+            : key.ToUpperInvariant() switch
+            {
+                "ENTER" or "RETURN" => (0x0D, 0),
+                "BACKSPACE" or "BACK" => (0x08, 0),
+                "TAB" => (0x09, 0),
+                "ESCAPE" or "ESC" => (0x1B, 0),
+                "SPACE" => (0x20, 0),
+                "LEFT" => (0x25, 0),
+                "UP" => (0x26, 0),
+                "RIGHT" => (0x27, 0),
+                "DOWN" => (0x28, 0),
+                "INSERT" => (0x2D, 0),
+                "DELETE" or "DEL" => (0x2E, 0),
+                "HOME" => (0x24, 0),
+                "END" => (0x23, 0),
+                "PAGEUP" => (0x21, 0),
+                "PAGEDOWN" => (0x22, 0),
+                "CAPSLOCK" or "CAPITAL" => (0x14, 0),
+                "LEFTSHIFT" => (0xA0, 0),
+                "RIGHTSHIFT" => (0xA1, 0),
+                "LEFTCTRL" => (0xA2, 0),
+                "RIGHTCTRL" => (0xA3, 0),
+                "LEFTALT" => (0xA4, 0),
+                "RIGHTALT" => (0xA5, 0),
+                "D0" or "NUMPAD0" => (0x30, 0),
+                "D1" or "NUMPAD1" => (0x31, 0),
+                "D2" or "NUMPAD2" => (0x32, 0),
+                "D3" or "NUMPAD3" => (0x33, 0),
+                "D4" or "NUMPAD4" => (0x34, 0),
+                "D5" or "NUMPAD5" => (0x35, 0),
+                "D6" or "NUMPAD6" => (0x36, 0),
+                "D7" or "NUMPAD7" => (0x37, 0),
+                "D8" or "NUMPAD8" => (0x38, 0),
+                "D9" or "NUMPAD9" => (0x39, 0),
+                "OEMPLUS" => (0xBB, 0),
+                "OEMCOMMA" => (0xBC, 0),
+                "OEMMINUS" => (0xBD, 0),
+                "OEMPERIOD" => (0xBE, 0),
+                "F1" => (0x70, 0),
+                "F2" => (0x71, 0),
+                "F3" => (0x72, 0),
+                "F4" => (0x73, 0),
+                "F5" => (0x74, 0),
+                "F6" => (0x75, 0),
+                "F7" => (0x76, 0),
+                "F8" => (0x77, 0),
+                "F9" => (0x78, 0),
+                "F10" => (0x79, 0),
+                "F11" => (0x7A, 0),
+                "F12" => (0x7B, 0),
+                _ => (0, 0),
+            };
 
     public async ValueTask RebootAsync(string reason, CancellationToken cancellationToken = default)
     {

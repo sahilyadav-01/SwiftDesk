@@ -1219,28 +1219,49 @@ internal sealed class MainWindow : Window, IAsyncDisposable
 
         _addFavButton.Click += async (_, _) =>
         {
-            var id = _favAddressInput.Text?.Trim();
-            if (string.IsNullOrWhiteSpace(id))
+            try
             {
-                return;
+                var id = _favAddressInput.Text?.Trim();
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    return;
+                }
+                await _favoritesStore.AddOrUpdateAsync(id, _favNicknameInput.Text, _shutdown.Token);
+                _favAddressInput.Text = string.Empty;
+                _favNicknameInput.Text = string.Empty;
+                await RefreshFavoritesViewAsync();
             }
-            await _favoritesStore.AddOrUpdateAsync(id, _favNicknameInput.Text, _shutdown.Token);
-            _favAddressInput.Text = string.Empty;
-            _favNicknameInput.Text = string.Empty;
-            await RefreshFavoritesViewAsync();
+            catch (Exception exception)
+            {
+                SetStatus($"Failed to save favorite: {exception.Message}");
+            }
         };
 
         _clearRecentHistoryBtn.Click += async (_, _) =>
         {
-            await _recentSessionHistory.ClearAsync(_shutdown.Token);
-            await RefreshFullRecentSessionsViewAsync();
-            await RefreshRecentSessionsAsync();
+            try
+            {
+                await _recentSessionHistory.ClearAsync(_shutdown.Token);
+                await RefreshFullRecentSessionsViewAsync();
+                await RefreshRecentSessionsAsync();
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"Failed to clear history: {exception.Message}");
+            }
         };
 
         _refreshRecentHistoryBtn.Click += async (_, _) =>
         {
-            await RefreshFullRecentSessionsViewAsync();
-            await RefreshRecentSessionsAsync();
+            try
+            {
+                await RefreshFullRecentSessionsViewAsync();
+                await RefreshRecentSessionsAsync();
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"Failed to refresh history: {exception.Message}");
+            }
         };
 
         _scanDiscoveredBtn.Click += (_, _) =>
@@ -1250,22 +1271,29 @@ internal sealed class MainWindow : Window, IAsyncDisposable
 
         _copyInvitationBtn.Click += async (_, _) =>
         {
-            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard is not null)
+            try
             {
-                var text = $"SwiftDesk Remote Support Invitation\nSwiftDesk Address: {_thisDeviceId.Text}\nMachine: {Environment.MachineName}\nReady for secure attended session.";
-                await clipboard.SetTextAsync(text);
-                _copyInvitationBtn.Content = "✓ Copied to Clipboard!";
-                _invitationStatusText.IsVisible = true;
-                _ = Task.Run(async () =>
+                var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+                if (clipboard is not null)
                 {
-                    await Task.Delay(2500);
-                    Dispatcher.UIThread.Post(() =>
+                    var text = $"SwiftDesk Remote Support Invitation\nSwiftDesk Address: {_thisDeviceId.Text}\nMachine: {Environment.MachineName}\nReady for secure attended session.";
+                    await clipboard.SetTextAsync(text);
+                    _copyInvitationBtn.Content = "✓ Copied to Clipboard!";
+                    _invitationStatusText.IsVisible = true;
+                    _ = Task.Run(async () =>
                     {
-                        _copyInvitationBtn.Content = "Copy Invitation Details";
-                        _invitationStatusText.IsVisible = false;
+                        await Task.Delay(2500);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            _copyInvitationBtn.Content = "Copy Invitation Details";
+                            _invitationStatusText.IsVisible = false;
+                        });
                     });
-                });
+                }
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"Failed to copy invitation: {exception.Message}");
             }
         };
 
@@ -1803,7 +1831,7 @@ internal sealed class MainWindow : Window, IAsyncDisposable
         }
         finally
         {
-            _sendFile.IsEnabled = _session.Permissions.HasFlag(SessionPermission.TransferFiles);
+            _sendFile.IsEnabled = _session?.Permissions.HasFlag(SessionPermission.TransferFiles) == true;
         }
     }
 
@@ -1965,15 +1993,20 @@ internal sealed class MainWindow : Window, IAsyncDisposable
             }
 
             var serverUrl = _server.Text?.Trim();
-            var arguments = string.IsNullOrWhiteSpace(serverUrl)
-                ? string.Empty
-                : $"--server \"{serverUrl}\"";
-
-            Process.Start(new ProcessStartInfo(agentPath, arguments)
+            var psi = new ProcessStartInfo(agentPath)
             {
-                UseShellExecute = true,
+                UseShellExecute = false,
                 WorkingDirectory = applicationDirectory,
-            });
+            };
+            if (!string.IsNullOrWhiteSpace(serverUrl)
+                && Uri.TryCreate(serverUrl, UriKind.Absolute, out var serverUri)
+                && serverUri.Scheme is "http" or "https")
+            {
+                psi.ArgumentList.Add("--server");
+                psi.ArgumentList.Add(serverUri.ToString());
+            }
+
+            Process.Start(psi);
         }
         catch (Exception exception) when (exception is InvalidOperationException
             or System.ComponentModel.Win32Exception

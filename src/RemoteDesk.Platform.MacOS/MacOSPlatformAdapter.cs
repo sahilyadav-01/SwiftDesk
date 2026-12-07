@@ -20,6 +20,8 @@ public sealed class MacOSPlatformAdapter(IPrivilegedRebootClient? rebootClient =
     private const uint kCGEventRightMouseUp = 4;
     private const uint kCGEventMouseMoved = 5;
     private const uint kCGEventScrollWheel = 22;
+    private const uint kCGEventOtherMouseDown = 25;
+    private const uint kCGEventOtherMouseUp = 26;
 
     public ValueTask<PlatformCapabilityReport> ProbeAsync(CancellationToken cancellationToken = default)
     {
@@ -247,7 +249,7 @@ public sealed class MacOSPlatformAdapter(IPrivilegedRebootClient? rebootClient =
                 }
                 else if (isMiddle)
                 {
-                    eventType = isDown ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
+                    eventType = isDown ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
                     button = 2;
                 }
                 else
@@ -313,6 +315,43 @@ public sealed class MacOSPlatformAdapter(IPrivilegedRebootClient? rebootClient =
             "RIGHT" => 124,
             "DOWN" => 125,
             "UP" => 126,
+            "HOME" => 115,
+            "END" => 119,
+            "PAGEUP" => 116,
+            "PAGEDOWN" => 121,
+            "LEFTSHIFT" => 56,
+            "RIGHTSHIFT" => 60,
+            "LEFTCTRL" => 59,
+            "RIGHTCTRL" => 62,
+            "LEFTALT" => 58,
+            "RIGHTALT" => 61,
+            "CAPSLOCK" or "CAPITAL" => 57,
+            "D0" or "NUMPAD0" => 29,
+            "D1" or "NUMPAD1" => 18,
+            "D2" or "NUMPAD2" => 19,
+            "D3" or "NUMPAD3" => 20,
+            "D4" or "NUMPAD4" => 21,
+            "D5" or "NUMPAD5" => 23,
+            "D6" or "NUMPAD6" => 22,
+            "D7" or "NUMPAD7" => 26,
+            "D8" or "NUMPAD8" => 28,
+            "D9" or "NUMPAD9" => 25,
+            "OEMPLUS" => 24,
+            "OEMCOMMA" => 43,
+            "OEMMINUS" => 27,
+            "OEMPERIOD" => 47,
+            "F1" => 122,
+            "F2" => 120,
+            "F3" => 99,
+            "F4" => 118,
+            "F5" => 96,
+            "F6" => 97,
+            "F7" => 98,
+            "F8" => 100,
+            "F9" => 101,
+            "F10" => 109,
+            "F11" => 103,
+            "F12" => 111,
             "A" => 0,
             "B" => 11,
             "C" => 8,

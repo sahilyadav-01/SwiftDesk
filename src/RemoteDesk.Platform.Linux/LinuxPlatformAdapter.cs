@@ -182,7 +182,7 @@ public sealed class LinuxPlatformAdapter(
                         var pixelBytes = new byte[dataLength];
                         Marshal.Copy(ximage.data, pixelBytes, 0, dataLength);
 
-                        var bmpStream = WrapBgraInBmp(pixelBytes, width, height);
+                        var bmpStream = WrapBgraInBmp(pixelBytes, width, height, ximage.bytes_per_line);
 
                         yield return new ScreenFrame(
                             Interlocked.Increment(ref sequence),
@@ -314,25 +314,60 @@ public sealed class LinuxPlatformAdapter(
 
     private static uint ResolveX11Keycode(IntPtr display, string key)
     {
-        ulong keysym = key.ToUpperInvariant() switch
-        {
-            "RETURN" or "ENTER" => 0xFF0D,
-            "ESCAPE" or "ESC" => 0xFF1B,
-            "BACKSPACE" or "BACK" => 0xFF08,
-            "TAB" => 0xFF09,
-            "SPACE" => 0x0020,
-            "LEFT" => 0xFF51,
-            "UP" => 0xFF52,
-            "RIGHT" => 0xFF53,
-            "DOWN" => 0xFF54,
-            "DELETE" or "DEL" => 0xFFFF,
-            "HOME" => 0xFF50,
-            "END" => 0xFF57,
-            "PAGEUP" => 0xFF55,
-            "PAGEDOWN" => 0xFF56,
-            _ when key.Length == 1 => key[0],
-            _ => 0,
-        };
+        ulong keysym = key.Length == 1
+            ? key[0]
+            : key.ToUpperInvariant() switch
+            {
+                "RETURN" or "ENTER" => 0xFF0D,
+                "ESCAPE" or "ESC" => 0xFF1B,
+                "BACKSPACE" or "BACK" => 0xFF08,
+                "TAB" => 0xFF09,
+                "SPACE" => 0x0020,
+                "LEFT" => 0xFF51,
+                "UP" => 0xFF52,
+                "RIGHT" => 0xFF53,
+                "DOWN" => 0xFF54,
+                "INSERT" => 0xFF63,
+                "DELETE" or "DEL" => 0xFFFF,
+                "HOME" => 0xFF50,
+                "END" => 0xFF57,
+                "PAGEUP" => 0xFF55,
+                "PAGEDOWN" => 0xFF56,
+                "CAPSLOCK" or "CAPITAL" => 0xFFE5,
+                "LEFTSHIFT" => 0xFFE1,
+                "RIGHTSHIFT" => 0xFFE2,
+                "LEFTCTRL" => 0xFFE3,
+                "RIGHTCTRL" => 0xFFE4,
+                "LEFTALT" => 0xFFE9,
+                "RIGHTALT" => 0xFFEA,
+                "D0" or "NUMPAD0" => '0',
+                "D1" or "NUMPAD1" => '1',
+                "D2" or "NUMPAD2" => '2',
+                "D3" or "NUMPAD3" => '3',
+                "D4" or "NUMPAD4" => '4',
+                "D5" or "NUMPAD5" => '5',
+                "D6" or "NUMPAD6" => '6',
+                "D7" or "NUMPAD7" => '7',
+                "D8" or "NUMPAD8" => '8',
+                "D9" or "NUMPAD9" => '9',
+                "OEMPLUS" => '=',
+                "OEMCOMMA" => ',',
+                "OEMMINUS" => '-',
+                "OEMPERIOD" => '.',
+                "F1" => 0xFFBE,
+                "F2" => 0xFFBF,
+                "F3" => 0xFFC0,
+                "F4" => 0xFFC1,
+                "F5" => 0xFFC2,
+                "F6" => 0xFFC3,
+                "F7" => 0xFFC4,
+                "F8" => 0xFFC5,
+                "F9" => 0xFFC6,
+                "F10" => 0xFFC7,
+                "F11" => 0xFFC8,
+                "F12" => 0xFFC9,
+                _ => 0,
+            };
 
         if (keysym == 0)
         {
@@ -342,12 +377,14 @@ public sealed class LinuxPlatformAdapter(
         return X11Interop.XKeysymToKeycode(display, keysym);
     }
 
-    private static byte[] WrapBgraInBmp(byte[] bgraPixels, int width, int height)
+    private static byte[] WrapBgraInBmp(byte[] bgraPixels, int width, int height, int stride)
     {
         const int fileHeaderSize = 14;
         const int infoHeaderSize = 40;
         const int totalHeaderSize = fileHeaderSize + infoHeaderSize;
-        var fileSize = totalHeaderSize + bgraPixels.Length;
+        var rowBytes = width * 4;
+        var pixelDataLength = rowBytes * height;
+        var fileSize = totalHeaderSize + pixelDataLength;
 
         var bmp = new byte[fileSize];
 
@@ -364,10 +401,25 @@ public sealed class LinuxPlatformAdapter(
         BinaryPrimitivesWriteInt16LittleEndian(bmp.AsSpan(26, 2), 1); // Planes
         BinaryPrimitivesWriteInt16LittleEndian(bmp.AsSpan(28, 2), 32); // Bits per pixel
         BinaryPrimitivesWriteInt32LittleEndian(bmp.AsSpan(30, 4), 0); // BI_RGB (uncompressed)
-        BinaryPrimitivesWriteInt32LittleEndian(bmp.AsSpan(34, 4), bgraPixels.Length);
+        BinaryPrimitivesWriteInt32LittleEndian(bmp.AsSpan(34, 4), pixelDataLength);
 
-        // Copy pixel data
-        Buffer.BlockCopy(bgraPixels, 0, bmp, totalHeaderSize, bgraPixels.Length);
+        if (stride == rowBytes && bgraPixels.Length >= pixelDataLength)
+        {
+            Buffer.BlockCopy(bgraPixels, 0, bmp, totalHeaderSize, pixelDataLength);
+        }
+        else
+        {
+            for (var y = 0; y < height; y++)
+            {
+                var srcOffset = y * stride;
+                if (srcOffset + rowBytes > bgraPixels.Length)
+                {
+                    break;
+                }
+
+                Buffer.BlockCopy(bgraPixels, srcOffset, bmp, totalHeaderSize + (y * rowBytes), rowBytes);
+            }
+        }
 
         return bmp;
     }
