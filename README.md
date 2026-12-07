@@ -120,7 +120,7 @@ sequenceDiagram
 | **WebRTC Media Transport** | **Implemented** | P2P ICE negotiation (`stun.l.google.com:19302`) via `SIPSorcery` with automatic relay fallback |
 | **Windows Desktop Capture** | **Implemented** | High-performance desktop surface capture with real-time JPEG compression |
 | **Windows Remote Input** | **Implemented** | Normalized coordinate translation & synthetic input injection via Win32 `SendInput` |
-| **Linux Wayland Capture / Input** | **Implemented** | Wayland Portal capture (`org.freedesktop.portal.ScreenCast` & `libpipewire-0.3`) and `libei` input |
+| **Linux Wayland Capture / Input** | **Experimental** | Portal & PipeWire probing (`WaylandPortalCoordinator`); active capture/input currently uses X11 |
 | **Linux X11 Capture / Input** | **Implemented** | X11 surface capture via `libX11` `XGetImage` & synthetic input via `libXtst` XTest |
 | **macOS Desktop Capture / Input** | **Implemented** | CoreGraphics desktop capture & Quartz Event Services input injection |
 | **Safe File Transfer** | **Implemented** | Chunked transfer (48 KiB limit), path-traversal protection, and SHA-256 validation |
@@ -140,15 +140,14 @@ sequenceDiagram
   - Standalone single-file distributions for zero-install portability (`packaging/windows/standalone/SwiftDesk.exe` and `RemoteDesk.Agent.exe`).
   - Bundles the complete Avalonia UI, .NET 10 runtime, and native platform components into a single executable requiring no pre-installed dependencies.
   - Windows WiX v4 installer manifest updated producing `SwiftDesk-1.2.7-Setup.msi`.
-- **Resilient Device Auto-Adoption**:
-  - Implemented automatic enrollment and auto-adoption in the PostgreSQL persistence layer (`PostgresDeviceStore.AuthenticateAsync`).
-  - Devices presenting valid 12-digit addresses and device secrets are automatically registered into PostgreSQL with zero-friction, preventing `401 Unauthorized` heartbeat rejection when deploying fresh database instances or connecting across migrating environments.
+- **Device Enrollment & Authentication**:
+  - Devices enroll via `POST /api/devices/enroll` using `X-Bootstrap-Token` and persist their 12-digit device ID and secret locally with restricted user-only file permissions.
 - **Resilient Host Agent Loop**:
   - Encapsulated session polling and request approvals in protective exception handling to prevent Agent termination from transient HTTP/Signaling glitches or temporary network drops.
   - Automatic reconnection, device state recovery, and continuous background listening without requiring manual host restarts.
 - **Environment & Configuration Precision**:
   - Synchronized toolbar configuration with underlying agent processes: when configuring Signaling Server and Operator credentials in the GUI, both the Controller client and background Host Agent operate synchronously.
-  - Added support for automated testing approval mode via `REMOTEDESK_AUTO_APPROVE`.
+  - Enforced interactive attended consent for all session approvals.
 - Ships the updated Windows x64 MSI installer as `SwiftDesk-1.2.7-Setup.msi` and portable standalone binaries under `packaging/windows/standalone/`.
 
 ---
@@ -389,14 +388,14 @@ For installed clients, use a stable HTTPS deployment or an authenticated Cloudfl
 - **Token Verification**: Evaluates OpenID Connect (OIDC) JWT bearer tokens using asymmetric RSA public keys (`RS256`) or HMAC keys (`HS256`).
 - **MFA Enforcement**: Evaluates `amr` (Authentication Methods Reference) and `acr` claims. Requests without verified multi-factor credentials (e.g., FIDO2, WebAuthn, OTP, hardware key) receive `403 Forbidden` (`mfa_required`).
 - **Role-Based Access Control (RBAC)**: Validates enterprise operator roles (`SupportOperator`, `Administrator`).
-- **Identity Attribution**: Binds operator identity to validated claims (`sub`, `name`, `email`) rather than client-supplied strings, guaranteeing an unforgeable PostgreSQL audit trail.
+- **Identity Attribution**: Binds operator identity to validated `sub` claims rather than display names or client-supplied strings, guaranteeing an unforgeable PostgreSQL audit trail and strict session ownership isolation.
 
 ### Privileged Remote Reboot Service
 - **Separation of Privilege**: The interactive user agent never runs with root/SYSTEM privileges. Screen capture and input injection remain strictly confined to the user session.
 - **Dedicated Daemon**: A lightweight, standalone service (`RemoteDesk.PrivilegedHelper`) runs as a system service.
-- **Audited IPC Protocol**: Communicates over local-only Named Pipes (Windows: `\\.\pipe\RemoteDesk.PrivilegedReboot`) or Unix Domain Sockets (Linux/macOS: `/run/swiftdesk/reboot.sock`) using length-prefixed framing.
+- **Audited IPC Protocol**: Communicates over local-only Named Pipes (`swiftdesk-privileged-reboot`) with restricted ACLs on Windows and length-prefixed framing.
 - **Cryptographic Guarantees**:
-  - Request HMAC-SHA256 signature using a machine-local root secret (`%ProgramData%\SwiftDesk\reboot.key` or `/etc/swiftdesk/reboot.key`).
+  - Request HMAC-SHA256 signature using a per-machine secret generated and restricted on first start (`%ProgramData%\SwiftDesk\reboot.key` on Windows, `/etc/swiftdesk/reboot.key` on Linux, `/Library/Application Support/SwiftDesk/reboot.key` on macOS).
   - Replay protection with tracked cryptographic nonces.
   - Strict ±30-second timestamp freshness window.
   - Input sanitization against shell and command injection.
@@ -495,7 +494,7 @@ chmod +x ./packaging/macos/build-macos-pkg.sh
 ./packaging/macos/build-macos-pkg.sh
 
 # Install the package
-sudo installer -pkg ./packaging/macos/dist/SwiftDesk-1.0.0.pkg -target /
+sudo installer -pkg ./packaging/macos/dist/SwiftDesk-1.2.7.pkg -target /
 
 # Verify the launchd daemon is running
 sudo launchctl list | grep com.swiftdesk.privilegedhelper
@@ -516,14 +515,14 @@ Supports both flat standard (`REMOTEDESK_KEY`) and ASP.NET Core hierarchical (`R
 
 | Variable (Flat / Hierarchical) | Default | Description |
 | :--- | :--- | :--- |
-| `REMOTEDESK_BOOTSTRAP_TOKEN` / `RemoteDesk__BootstrapToken` | `local-bootstrap-change-me` | Secret token required for host agents to enroll their device ID. |
-| `REMOTEDESK_OPERATOR_KEY` / `RemoteDesk__OperatorKey` | `local-operator-change-me` | Shared secret key for authenticating operator / controller sessions. |
-| `REMOTEDESK_SIGNING_KEY` / `RemoteDesk__SigningKey` | *(auto-generated)* | 256-bit key used to sign HMAC-SHA256 session tickets (min 32 chars). |
+| `REMOTEDESK_BOOTSTRAP_TOKEN` / `RemoteDesk__BootstrapToken` | `local-bootstrap-change-me` | Secret token required for host agents to enroll their device ID (min 16 chars in production). |
+| `REMOTEDESK_OPERATOR_KEY` / `RemoteDesk__OperatorKey` | `local-operator-change-me` | Legacy shared secret key for operator sessions when OIDC is unset (min 16 chars in production). |
+| `REMOTEDESK_SIGNING_KEY` / `RemoteDesk__SigningKey` | *(required)* | 256-bit key used to sign HMAC-SHA256 session tickets (min 32 chars). |
 | `REMOTEDESK_POSTGRES_CONNECTION` / `RemoteDesk__PostgresConnection` | *(none / in-memory)* | PostgreSQL connection string. Enables persistent relational storage. |
 | `REMOTEDESK_REDIS_CONNECTION` / `RemoteDesk__RedisConnection` | *(none / local)* | Redis connection string (`host:port`). Enables clustered relay backplane. |
 | `REMOTEDESK_OIDC_ISSUER` / `RemoteDesk__OidcIssuer` | *(disabled)* | OpenID Connect authority URL for verifying enterprise JWT tokens. |
 | `REMOTEDESK_OIDC_AUDIENCE` / `RemoteDesk__OidcAudience` | *(disabled)* | Expected audience claim (`aud`) for enterprise JWT validation. |
-| `REMOTEDESK_REQUIRE_MFA` / `RemoteDesk__RequireMfa` | `false` | When true, rejects sessions lacking MFA claims (`amr`/`acr`). |
+| `REMOTEDESK_REQUIRE_MFA` / `RemoteDesk__RequireMfa` | `true` | When true, rejects OIDC sessions lacking MFA claims (`amr`/`acr`). |
 
 ### Host Agent Command-Line Options
 
@@ -551,8 +550,9 @@ Deploy a production-ready, clustered SwiftDesk signaling server backed by Postgr
 export REMOTEDESK_BOOTSTRAP_TOKEN="your-secure-bootstrap-token"
 export REMOTEDESK_OPERATOR_KEY="your-secure-operator-key"
 export REMOTEDESK_SIGNING_KEY="your-256bit-base64-signing-key"
+export SWIFTDESK_DB_PASSWORD="your-secure-postgres-password"
 
-# Launch signaling service, PostgreSQL, and Redis
+# Launch signaling service, PostgreSQL, and Redis (DB and Redis bound to 127.0.0.1)
 docker compose up -d
 
 # Check cluster logs and health
